@@ -18,7 +18,8 @@ class ReportsController extends Controller
     private const REPORTS = [
         'class' => ['Class Report', 'Students & classes', ['term'], 'Each class: class teacher, students (boys / girls), sections.'],
         'student' => ['Student Report', 'Students & classes', ['class', 'status'], 'Every student with class, gender, date of birth, parent and phone.'],
-        'id_card' => ['ID Card Report', 'Students & classes', ['class'], 'Printable student ID cards.'],
+        'id_card' => ['ID Card Report', 'Students & classes', ['class'], 'Printable student ID cards (standard 85.6 × 54 mm, with the back: authorised signature and validity).'],
+        'staff_id_card' => ['Staff ID Card Report', 'Staff', [], 'Printable staff ID cards (standard 85.6 × 54 mm, with the back: authorised signature and validity).'],
         'admit_card' => ['Admit Card Report', 'Students & classes', ['class', 'term'], 'Printable exam admit cards.'],
         'sponsorship' => ['Sponsorship / Scholarship Report', 'Students & classes', ['class', 'term'], 'Students with a discount, scholarship or sponsorship on their fees.'],
         'online_admission' => ['Online Admission Report', 'Students & classes', ['from', 'to', 'status'], 'Applications received online and their status.'],
@@ -124,9 +125,17 @@ class ReportsController extends Controller
 
     private function students(Request $request)
     {
-        return DB::table('students')->leftJoin('classes', 'classes.id', '=', 'students.class_id')->whereNull('students.deleted_at')
+        return DB::table('students')->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+            ->when($this->has('arms') && Schema::hasColumn('students', 'arm_id'), fn ($q) => $q->leftJoin('arms', 'arms.id', '=', 'students.arm_id'))
+            ->whereNull('students.deleted_at')
             ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))
             ->orderBy('classes.name')->orderBy('students.first_name');
+    }
+
+    /** The student's arm, when the school uses arms (joined in students()). */
+    private function armCol(): array
+    {
+        return $this->has('arms') && Schema::hasColumn('students', 'arm_id') ? ['arms.name as arm_name'] : [];
     }
 
     private function cols(array $spec): array
@@ -161,8 +170,8 @@ class ReportsController extends Controller
     private function rStudent(Request $request): array
     {
         $q = $this->students($request)->when($request->filled('status'), fn ($q) => $q->where('students.status', $request->status));
-        $rows = $q->get(['students.*', 'classes.name as class_name'])->map(fn ($s) => [
-            'admission_number' => $s->admission_number, 'name' => $this->name($s), 'class' => $s->class_name, 'gender' => ucfirst((string) $s->gender),
+        $rows = $q->get(array_merge(['students.*', 'classes.name as class_name'], $this->armCol()))->map(fn ($s) => [
+            'admission_number' => $s->admission_number, 'name' => $this->name($s), 'class' => trim($s->class_name . ' ' . ($s->arm_name ?? '')), 'gender' => ucfirst((string) $s->gender),
             'date_of_birth' => $s->date_of_birth, 'parent' => $s->parent_name ?: DB::table('guardians')->join('guardian_students', 'guardian_students.guardian_id', '=', 'guardians.id')->where('guardian_students.student_id', $s->id)->selectRaw("CONCAT(guardians.first_name, ' ', guardians.last_name) as n")->value('n'),
             'phone' => $s->parent_phone ?: $s->phone, 'status' => ucfirst((string) ($s->status ?: 'active')), 'admitted' => $s->admission_date,
         ]);
@@ -173,7 +182,33 @@ class ReportsController extends Controller
     private function cardStudents(Request $request)
     {
         return $this->students($request)->where(fn ($q) => $q->whereNull('students.status')->orWhere('students.status', 'active'))
-            ->get(['students.id', 'students.first_name', 'students.last_name', 'students.admission_number', 'students.gender', 'students.date_of_birth', 'students.profile_picture', 'students.blood_group', 'students.parent_phone', 'classes.name as class_name']);
+            ->get(array_merge(['students.id', 'students.first_name', 'students.last_name', 'students.admission_number', 'students.gender', 'students.date_of_birth', 'students.profile_picture', 'students.blood_group', 'students.parent_phone', 'classes.name as class_name'],
+                $this->armCol()))
+            ->each(fn ($s) => $s->class_name = trim(($s->class_name ?? '') . ' ' . ($s->arm_name ?? '')) ?: null);
+    }
+
+    /**
+     * The back of an ID card: who to return it to, valid until (end of the session), and the
+     * authorised signature (principal / head teacher / director).
+     */
+    private function cardBack(): array
+    {
+        $school = \App\Models\School::first();
+        $year = $this->has('academic_years') ? DB::table('academic_years')->where('is_current', true)->first(['name', 'end_date']) : null;
+        $sig = null;
+        if ($school && $this->has('school_signatures')) {
+            $sigs = \App\Models\SchoolSignature::activeForSchool($school->id);
+            $sig = $sigs['principal'] ?? $sigs['head_teacher'] ?? $sigs['director'] ?? $sigs->first();
+        }
+
+        return ['card_back' => [
+            'valid_until' => $year?->end_date ? \Carbon\Carbon::parse($year->end_date)->format('j M Y') : null,
+            'session' => $year?->name,
+            'signature' => $sig?->signature_url,
+            'signer' => $sig ? trim(($sig->name ?: '') . ($sig->role ? ' — ' . ucwords(str_replace('_', ' ', (string) $sig->role)) : '')) : 'Principal',
+            'note' => 'This card is the property of ' . ($school?->name ?: 'the school') . ' and must be shown on request. If found, please return it to the school'
+                . ($school?->address ? ': ' . $school->address : '') . ($school?->phone ? ' · ' . $school->phone : '') . '.',
+        ]];
     }
 
     private function photo(?string $p): ?string
@@ -187,7 +222,34 @@ class ReportsController extends Controller
         $cards = $this->cardStudents($request)->map(fn ($s) => ['title' => 'STUDENT ID CARD', 'name' => $this->name($s), 'photo' => $this->photo($s->profile_picture),
             'lines' => array_filter(['Admission No.' => $s->admission_number, 'Class' => $s->class_name, 'Session' => $year, 'Blood group' => $s->blood_group, 'Parent phone' => $s->parent_phone])]);
 
-        return [[], [], ['cards' => $cards->all()] + $this->schoolCard()];
+        return [[], [], ['cards' => $cards->all(), 'id_card' => true] + $this->schoolCard() + $this->cardBack()];
+    }
+
+    private function rStaffIdCard(Request $request): array
+    {
+        $cards = collect();
+        foreach (['teachers' => 'Teacher', 'staff' => null] as $table => $defaultRole) {
+            if (! $this->has($table)) {
+                continue;
+            }
+            $hasPic = Schema::hasColumn($table, 'profile_picture');
+            DB::table($table)->when(Schema::hasColumn($table, 'deleted_at'), fn ($q) => $q->whereNull('deleted_at'))
+                ->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
+                ->orderBy('first_name')->get()
+                ->each(function ($t) use ($cards, $hasPic, $defaultRole) {
+                    // A teacher with a staff record too: one card.
+                    if ($t->user_id && $cards->contains(fn ($c) => $c['user_id'] === (int) $t->user_id)) {
+                        return;
+                    }
+                    $role = $defaultRole ?? ucwords(str_replace('_', ' ', (string) ($t->role ?? 'Staff')));
+                    $cards->push(['user_id' => (int) $t->user_id, 'title' => 'STAFF ID CARD',
+                        'name' => trim((($t->title ?? null) ? $t->title . ' ' : '') . "{$t->first_name} {$t->last_name}"),
+                        'photo' => $hasPic ? $this->photo($t->profile_picture) : null,
+                        'lines' => array_filter(['Staff ID' => $t->employee_id, 'Role' => $role, 'Department' => $t->department ?? null, 'Phone' => $t->phone])]);
+                });
+        }
+
+        return [[], [], ['cards' => $cards->map(fn ($c) => \Illuminate\Support\Arr::except($c, 'user_id'))->values()->all(), 'id_card' => true] + $this->schoolCard() + $this->cardBack()];
     }
 
     private function rAdmitCard(Request $request): array
@@ -384,7 +446,8 @@ class ReportsController extends Controller
 
     private function rAttendance(Request $request): array
     {
-        $students = $this->students($request)->get(['students.id', 'students.first_name', 'students.last_name', 'students.admission_number', 'classes.name as class_name']);
+        $students = $this->students($request)->get(array_merge(['students.id', 'students.first_name', 'students.last_name', 'students.admission_number', 'classes.name as class_name'], $this->armCol()))
+            ->each(fn ($s) => $s->class_name = trim($s->class_name . ' ' . ($s->arm_name ?? '')));
         $att = $this->studentAttendance($request)->whereIn('attendanceable_id', $students->pluck('id'))->get(['attendanceable_id', 'status'])->groupBy('attendanceable_id');
         $rows = $students->map(function ($s) use ($att) {
             $mine = $att[$s->id] ?? collect();

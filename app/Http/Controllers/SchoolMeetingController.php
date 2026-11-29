@@ -91,7 +91,11 @@ class SchoolMeetingController extends Controller
 
     public function store(Request $request): JsonResponse
     {
-        if (! in_array($request->user()?->role, ['guardian', 'parent'], true) && ($denied = $this->requireCapability($request, 'livestream.host'))) {
+        // Parents join meetings the school sets up; they do not schedule them.
+        if (in_array($request->user()?->role, ['guardian', 'parent', 'student'], true)) {
+            return $this->forbiddenResponse('Meetings are scheduled by the school. Please contact the school to arrange one.');
+        }
+        if ($denied = $this->requireCapability($request, 'livestream.host')) {
             return $denied;
         }
         $validator = Validator::make($request->all(), [

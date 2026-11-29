@@ -936,7 +936,7 @@ class AttendanceController extends Controller
 
         return StaffDutyController::canMarkStaff($user, $date)
             ? null
-            : $this->forbiddenResponse('Only the teacher on duty this week (or the school leadership) can clock staff in and out.');
+            : $this->forbiddenResponse('Only the teacher on duty today (or the school leadership) can clock staff in and out.');
     }
 
     /**
