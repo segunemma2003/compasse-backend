@@ -1086,7 +1086,8 @@ HTML;
         if (! $termId || ! $yearId) {
             return response('<h2>Choose the term and session.</h2>', 422)->header('Content-Type', 'text/html');
         }
-        $ids = StudentResult::where('class_id', $classId)->where('term_id', $termId)->where('academic_year_id', $yearId)->where('result_type', $type)
+        $ids = StudentResult::where('student_results.class_id', $classId)->where('student_results.term_id', $termId)
+            ->where('student_results.academic_year_id', $yearId)->where('student_results.result_type', $type)
             ->join('students', 'students.id', '=', 'student_results.student_id')->whereNull('students.deleted_at')
             ->when($request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->query('arm_id')))
             ->orderBy('students.last_name')->orderBy('students.first_name')
