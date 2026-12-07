@@ -21,7 +21,9 @@ class MyProfileController extends Controller
             'emergency_contact_name', 'emergency_contact_phone', 'next_of_kin_name', 'next_of_kin_phone', 'next_of_kin_relationship'],
         'staff' => ['phone', 'address', 'date_of_birth', 'gender',
             'emergency_contact_name', 'emergency_contact_phone', 'next_of_kin_name', 'next_of_kin_phone', 'next_of_kin_relationship'],
-        'guardian' => ['phone', 'address', 'occupation', 'employer', 'emergency_contact'],
+        // Parents: their own names too, and the name shown on their login (imports named shared
+        // family logins "MR. & MRS. …", which a parent cannot otherwise change).
+        'guardian' => ['display_name', 'first_name', 'middle_name', 'last_name', 'phone', 'address', 'occupation', 'employer', 'emergency_contact'],
     ];
 
     private const RULES = [
@@ -29,7 +31,8 @@ class MyProfileController extends Controller
         'gender' => 'nullable|in:male,female,other', 'qualification' => 'nullable|string|max:255', 'specialization' => 'nullable|string|max:255',
         'bio' => 'nullable|string|max:2000', 'emergency_contact_name' => 'nullable|string|max:255', 'emergency_contact_phone' => 'nullable|string|max:30',
         'next_of_kin_name' => 'nullable|string|max:255', 'next_of_kin_phone' => 'nullable|string|max:30', 'next_of_kin_relationship' => 'nullable|string|max:100',
-        'occupation' => 'nullable|string|max:255', 'employer' => 'nullable|string|max:255', 'emergency_contact' => 'nullable|string|max:255',
+        'occupation' => 'nullable|string|max:255',
+        'display_name' => 'required|string|min:2|max:120', 'first_name' => 'required|string|max:100', 'middle_name' => 'nullable|string|max:100', 'last_name' => 'required|string|max:100', 'employer' => 'nullable|string|max:255', 'emergency_contact' => 'nullable|string|max:255',
     ];
 
     /** GET /users/me/profile */
@@ -46,7 +49,11 @@ class MyProfileController extends Controller
             'kind' => $kind,
             'profile' => array_merge(
                 ['name' => trim("{$record->first_name} {$record->last_name}"), 'email' => $record->email ?? $request->user()->email],
-                collect($fields)->mapWithKeys(fn ($f) => [$f => $f === 'date_of_birth' && $record->$f ? substr((string) $record->$f, 0, 10) : $record->$f])->all()
+                collect($fields)->mapWithKeys(fn ($f) => [$f => match (true) {
+                    $f === 'display_name' => $request->user()->name,
+                    $f === 'date_of_birth' && (bool) $record->$f => substr((string) $record->$f, 0, 10),
+                    default => $record->$f,
+                }])->all()
             ),
             'editable' => $fields,
         ]);
@@ -61,9 +68,13 @@ class MyProfileController extends Controller
         }
         $fields = $this->editableFields($kind, $record);
         $data = $request->validate(array_intersect_key(self::RULES, array_flip($fields)));
+        $user = $request->user();
+        if (array_key_exists('display_name', $data)) {
+            $user->forceFill(['name' => trim($data['display_name'])])->save();
+            unset($data['display_name']);
+        }
         $record->fill(array_intersect_key($data, array_flip($fields)))->save();
         // Keep the login account's phone in step where it has one.
-        $user = $request->user();
         if (array_key_exists('phone', $data) && Schema::hasColumn('users', 'phone')) {
             $user->forceFill(['phone' => $data['phone']])->save();
         }
@@ -96,6 +107,6 @@ class MyProfileController extends Controller
     {
         $table = $record->getTable();
 
-        return array_values(array_filter(self::EDITABLE[$kind], fn ($f) => Schema::hasColumn($table, $f)));
+        return array_values(array_filter(self::EDITABLE[$kind], fn ($f) => $f === 'display_name' || Schema::hasColumn($table, $f)));
     }
 }

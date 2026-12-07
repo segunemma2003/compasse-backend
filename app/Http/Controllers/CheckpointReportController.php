@@ -748,6 +748,56 @@ class CheckpointReportController extends Controller
         return response()->json(['message' => 'Removed']);
     }
 
+    public const PUBLISHERS = ['super_admin', 'school_admin', 'principal', 'vice_principal', 'admin', 'head_teacher'];
+
+    public static function isPublished(int $classId, int $yearId, int $termId): bool
+    {
+        if (! \Illuminate\Support\Facades\Schema::hasTable('progress_report_publications')) {
+            return true;   // not set up yet: as before
+        }
+
+        return DB::table('progress_report_publications')->where('class_id', $classId)->where('academic_year_id', $yearId)
+            ->where('term_id', $termId)->exists();
+    }
+
+    /** GET /checkpoint-report/publications?academic_year_id=&term_id= — the classes whose report is published. */
+    public function publications(Request $request): JsonResponse
+    {
+        $rows = \Illuminate\Support\Facades\Schema::hasTable('progress_report_publications')
+            ? DB::table('progress_report_publications')->where('academic_year_id', (int) $request->academic_year_id)
+                ->where('term_id', (int) $request->input('term_id', 0))->get(['class_id', 'published_at'])
+            : collect();
+
+        return response()->json(['data' => $rows]);
+    }
+
+    /** POST /checkpoint-report/publish {class_id, academic_year_id, term_id?, publish: bool} — school leadership only. */
+    public function publish(Request $request): JsonResponse
+    {
+        $u = $request->user();
+        if (! in_array($u?->role, self::PUBLISHERS, true) && ! $this->roleCan($request, 'result.publish')) {
+            return $this->forbiddenResponse('Only the school admin can publish the progress report.');
+        }
+        $v = $request->validate([
+            'class_id' => 'required|integer|exists:classes,id',
+            'academic_year_id' => 'required|integer|exists:academic_years,id',
+            'term_id' => 'nullable|integer',
+            'publish' => 'required|boolean',
+        ]);
+        $key = ['class_id' => $v['class_id'], 'academic_year_id' => $v['academic_year_id'], 'term_id' => (int) ($v['term_id'] ?? 0)];
+        $class = DB::table('classes')->where('id', $v['class_id'])->value('name') ?? 'the class';
+        if ($v['publish']) {
+            DB::table('progress_report_publications')->updateOrInsert($key, ['published_by' => $u->id, 'published_at' => now(), 'updated_at' => now(), 'created_at' => now()]);
+            \App\Support\AuditLog::record('progress_report', (int) $v['class_id'], 'published', "Published the Preschool Progress Report — {$class}");
+
+            return response()->json(['message' => "Published: parents of {$class} can now see and print the progress report."]);
+        }
+        DB::table('progress_report_publications')->where($key)->delete();
+        \App\Support\AuditLog::record('progress_report', (int) $v['class_id'], 'unpublished', "Recalled the Preschool Progress Report — {$class}");
+
+        return response()->json(['message' => "Recalled: parents of {$class} no longer see the progress report."]);
+    }
+
     /**
      * Shared loader for studentReport() (JSON) and generatePDF() (print-ready HTML).
      *
@@ -790,6 +840,12 @@ class CheckpointReportController extends Controller
         }
 
         $student = Student::with(['user', 'class', 'arm'])->findOrFail($studentId);
+
+        // Parents and pupils see it once the school has published it for the class and term.
+        if (($ownId !== null || $guardianStudentIds !== null)
+            && ! self::isPublished((int) $student->class_id, (int) $request->academic_year_id, (int) $request->input('term_id', 0))) {
+            return response()->json(['error' => 'Not published', 'message' => 'The school has not published this progress report yet.'], 403);
+        }
 
         if ($request->filled('config_id')) {
             $config = ResultConfiguration::with(['checkpoints' => fn ($q) => $q->orderBy('display_order')])

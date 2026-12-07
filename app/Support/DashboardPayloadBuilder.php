@@ -307,6 +307,8 @@ class DashboardPayloadBuilder
             return [];
         }
 
+        $curTerm = DB::table('terms')->where('is_current', true)->first(['id', 'academic_year_id']);
+
         return DB::table('students')
             ->leftJoin('classes', 'students.class_id', '=', 'classes.id')
             ->whereIn('students.id', $studentIds)
@@ -315,11 +317,17 @@ class DashboardPayloadBuilder
                 'students.first_name',
                 'students.last_name',
                 'students.class_id',
+                'students.school_id',
+                'classes.section_type',
                 'classes.name as class_name',
             ])
-            ->map(function ($child) {
+            ->map(function ($child) use ($curTerm) {
                 $sid = (int) $child->id;
                 $ctx = self::resolveStudentResultContext($sid);
+                // The Preschool Progress Report for this term, once the school has published it.
+                $progress = $curTerm && $child->class_id
+                    && \App\Http\Controllers\CheckpointReportController::isPublished((int) $child->class_id, (int) $curTerm->academic_year_id, (int) $curTerm->id)
+                    && \App\Models\ResultConfiguration::progressConfigFor((int) ($child->school_id ?? 0), (string) ($child->section_type ?? 'primary'), (int) $child->class_id);
                 $unpaid = DB::table('fees')
                     ->where('student_id', $sid)
                     ->whereIn('status', ['pending', 'partial', 'overdue'])
@@ -349,6 +357,7 @@ class DashboardPayloadBuilder
                     'result_mode'        => $ctx['mode'],
                     'checkpoint_total'   => $checkpointSummary['total'] ?? 0,
                     'overall_grade'      => $result?->grade,
+                    'progress_report'    => $progress ? ['academic_year_id' => (int) $curTerm->academic_year_id, 'term_id' => (int) $curTerm->id] : null,
                 ];
             })
             ->values()
