@@ -259,8 +259,10 @@ class ClassController extends Controller
     public function getStudents(ClassModel $class): JsonResponse
     {
         try {
+            $armId = (int) request()->query('arm_id');   // ?arm_id= : one arm of the class
             $students = $class->students()
                 ->with(['arm:id,name', 'user:id,name,email'])
+                ->when($armId > 0, fn ($q) => $q->where('students.arm_id', $armId))
                 ->orderBy('first_name')
                 ->orderBy('last_name')
                 ->get();

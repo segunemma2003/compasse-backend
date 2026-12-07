@@ -78,7 +78,7 @@ class ReportsController extends Controller
         ]);
     }
 
-    /** GET /reports/{key}?class_id=&term_id=&from=&to=&status=&method=&exam_id=&month=&year= */
+    /** GET /reports/{key}?class_id=&arm_id=&term_id=&from=&to=&status=&method=&exam_id=&month=&year= */
     public function show(Request $request, string $key): JsonResponse
     {
         if ($denied = $this->guard($request)) {
@@ -128,7 +128,7 @@ class ReportsController extends Controller
         return DB::table('students')->leftJoin('classes', 'classes.id', '=', 'students.class_id')
             ->when($this->has('arms') && Schema::hasColumn('students', 'arm_id'), fn ($q) => $q->leftJoin('arms', 'arms.id', '=', 'students.arm_id'))
             ->whereNull('students.deleted_at')
-            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))
+            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id))
             ->orderBy('classes.name')->orderBy('students.first_name');
     }
 
@@ -277,7 +277,7 @@ class ReportsController extends Controller
         }
         $rows = DB::table('fee_items')->join('fees', 'fees.id', '=', 'fee_items.fee_id')->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')->where('fee_items.amount', '<', 0)
-            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))
+            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id))
             ->when($request->filled('term_id'), fn ($q) => $q->where('fees.term_id', $request->term_id))
             ->orderBy('classes.name')->orderBy('students.first_name')
             ->get(['students.first_name', 'students.last_name', 'students.admission_number', 'classes.name as class_name', 'fee_items.name as item', 'fee_items.amount', 'fees.fee_type', 'fees.amount as fee_total'])
@@ -335,7 +335,7 @@ class ReportsController extends Controller
 
         return DB::table('student_results')->join('students', 'students.id', '=', 'student_results.student_id')->leftJoin('classes', 'classes.id', '=', 'student_results.class_id')
             ->where('student_results.result_type', 'end_term')->when($term, fn ($q) => $q->where('student_results.term_id', $term))
-            ->when($request->filled('class_id'), fn ($q) => $q->where('student_results.class_id', $request->class_id));
+            ->when($request->filled('class_id'), fn ($q) => $q->where('student_results.class_id', $request->class_id))->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id));
     }
 
     private function rMerit(Request $request): array
@@ -541,7 +541,7 @@ class ReportsController extends Controller
         return DB::table('fees')->join('students', 'students.id', '=', 'fees.student_id')->leftJoin('classes', 'classes.id', '=', 'students.class_id')->leftJoin('terms', 'terms.id', '=', 'fees.term_id')
             ->where('fees.status', '!=', 'cancelled')
             ->whereNull('students.deleted_at')   // students deleted from the school are left out
-            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))
+            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id))
             ->when($request->filled('term_id'), fn ($q) => $q->where('fees.term_id', $request->term_id));
     }
 
@@ -589,7 +589,7 @@ class ReportsController extends Controller
     private function rPaymentSearch(Request $request): array
     {
         $q = DB::table('payments')->join('students', 'students.id', '=', 'payments.student_id')->leftJoin('classes', 'classes.id', '=', 'students.class_id')->leftJoin('fees', 'fees.id', '=', 'payments.fee_id')
-            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))
+            ->when($request->filled('class_id'), fn ($q) => $q->where('students.class_id', $request->class_id))->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id))
             ->when($request->filled('method'), fn ($q) => $q->where('payments.payment_method', $request->method))
             ->when($request->filled('bank_account_id'), fn ($q) => $this->bankFilter($q, $request))->orderByDesc('payments.payment_date');
         $rows = $this->between($q, $request, 'payments.payment_date')->get(['payments.*', 'students.first_name', 'students.last_name', 'students.admission_number', 'classes.name as class_name', 'fees.fee_type'])

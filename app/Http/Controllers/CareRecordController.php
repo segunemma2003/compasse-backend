@@ -145,7 +145,14 @@ class CareRecordController extends Controller
         }
         if ($request->filled('class_id')) {
             $classId = (int) $request->class_id;
-            $q->where(fn ($w) => $w->where('class_id', $classId)->orWhereIn('student_id', Student::where('class_id', $classId)->pluck('id')));
+            $armId = (int) $request->input('arm_id');
+            if ($armId > 0) {
+                // One arm: that arm's children's records (and whole-class notes for the class).
+                $q->where(fn ($w) => $w->where(fn ($c) => $c->whereNull('student_id')->where('class_id', $classId))
+                    ->orWhereIn('student_id', Student::where('class_id', $classId)->where('arm_id', $armId)->pluck('id')));
+            } else {
+                $q->where(fn ($w) => $w->where('class_id', $classId)->orWhereIn('student_id', Student::where('class_id', $classId)->pluck('id')));
+            }
         }
         if ($request->filled('from')) {
             $q->whereDate('record_date', '>=', $request->from);

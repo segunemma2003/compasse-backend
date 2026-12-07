@@ -393,6 +393,7 @@ class FeeController extends Controller
         }
         $students = \App\Models\Student::query()->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->when($request->filled('class_id'), fn ($q) => $q->where('class_id', (int) $request->class_id))
+            ->when($request->filled('class_id') && $request->filled('arm_id'), fn ($q) => $q->where('arm_id', (int) $request->arm_id))
             ->orderBy('first_name')->orderBy('last_name')->get(['admission_number', 'first_name', 'last_name', 'class_id']);
         $classes = \Illuminate\Support\Facades\DB::table('classes')->pluck('name', 'id');
 

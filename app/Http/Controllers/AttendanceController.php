@@ -121,7 +121,7 @@ class AttendanceController extends Controller
 
         if ($request->has('class_id')) {
                 try {
-                    $studentIds = DB::table('students')->where('class_id', $request->class_id)->pluck('id');
+                    $studentIds = DB::table('students')->where('class_id', $request->class_id)->when($request->filled('arm_id'), fn ($q) => $q->where('arm_id', $request->arm_id))->pluck('id');
                     if ($studentIds->isNotEmpty()) {
             $query->whereIn('attendanceable_id', $studentIds);
                     }
@@ -226,7 +226,7 @@ class AttendanceController extends Controller
                 }
                 if ($request->has('class_id')) {
                     try {
-                        $studentIds = DB::table('students')->where('class_id', $request->class_id)->pluck('id');
+                        $studentIds = DB::table('students')->where('class_id', $request->class_id)->when($request->filled('arm_id'), fn ($q) => $q->where('arm_id', $request->arm_id))->pluck('id');
                         if ($studentIds->isNotEmpty()) {
                             $summaryQuery->whereIn('attendanceable_id', $studentIds);
                         }
@@ -1104,7 +1104,8 @@ class AttendanceController extends Controller
         $startDate = $request->get('date_from', $request->get('start_date', $defaultFrom));
         $endDate = $request->get('date_to', $request->get('end_date', $defaultTo));
 
-        $studentIds = Student::where('class_id', $classId)->pluck('id');
+        $armId = (int) $request->input('arm_id');   // one arm of the class
+        $studentIds = Student::where('class_id', $classId)->when($armId > 0, fn ($q) => $q->where('arm_id', $armId))->pluck('id');
 
         $attendance = Attendance::where('attendanceable_type', Student::class)
             ->whereIn('attendanceable_id', $studentIds)
@@ -1112,7 +1113,7 @@ class AttendanceController extends Controller
             ->get();
 
         $schoolDays = $attendance->pluck('date')->unique()->count();
-        $students = Student::where('class_id', $classId)->get(['id', 'first_name', 'last_name', 'admission_number']);
+        $students = Student::where('class_id', $classId)->when($armId > 0, fn ($q) => $q->where('arm_id', $armId))->get(['id', 'first_name', 'last_name', 'admission_number']);
 
         // No daily register in these dates: use the term totals class teachers typed in
         // (Attendance → Term totals), which is what the report card prints.

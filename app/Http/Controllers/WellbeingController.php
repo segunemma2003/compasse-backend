@@ -384,7 +384,7 @@ class WellbeingController extends Controller
 
         $date = $request->filled('date') ? Carbon::parse($request->date) : Carbon::today();
         $studentIds = $request->filled('student_id') ? [(int) $request->student_id]
-            : Student::when($request->filled('class_id'), fn ($q) => $q->where('class_id', $request->class_id))
+            : Student::when($request->filled('class_id'), fn ($q) => $q->where('class_id', $request->class_id))->when((int) request()->input('arm_id') > 0, fn ($q) => $q->where('arm_id', (int) request()->input('arm_id')))
                 ->when(! $request->filled('class_id') && $classIds !== null, fn ($q) => $q->whereIn('class_id', $classIds))
                 ->pluck('id')->all();
 

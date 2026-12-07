@@ -28,7 +28,7 @@ class EventReminderService
     /**
      * @return Collection<int, array{email: ?string, name: string, user_id: ?int}>
      */
-    public function recipients(string $audience, ?int $classId = null): Collection
+    public function recipients(string $audience, ?int $classId = null, ?int $armId = null): Collection
     {
         $people = collect();
 
@@ -36,7 +36,7 @@ class EventReminderService
             $people = $people->merge($this->parents());
         }
         if ($audience === 'class_parents' && $classId) {
-            $people = $people->merge($this->parents($classId));
+            $people = $people->merge($this->parents($classId, $armId));
         }
         if (in_array($audience, ['everyone', 'staff', 'teachers'], true)) {
             $people = $people->merge(Teacher::get(['first_name', 'last_name', 'email', 'user_id'])
@@ -56,13 +56,14 @@ class EventReminderService
         return $people->unique(fn ($p) => $p['user_id'] ? 'u' . $p['user_id'] : 'e' . strtolower((string) $p['email']))->values();
     }
 
-    private function parents(?int $classId = null): Collection
+    private function parents(?int $classId = null, ?int $armId = null): Collection
     {
         $query = Guardian::query();
         if ($classId) {
             $query->whereIn('id', DB::table('guardian_students')
                 ->join('students', 'students.id', '=', 'guardian_students.student_id')
                 ->where('students.class_id', $classId)
+                ->when($armId, fn ($q) => $q->where('students.arm_id', $armId))
                 ->pluck('guardian_students.guardian_id'));
         }
 
@@ -80,7 +81,7 @@ class EventReminderService
         $schoolId = School::value('id');
         $count = 0;
 
-        foreach ($this->recipients($reminder->audience, $reminder->class_id) as $person) {
+        foreach ($this->recipients($reminder->audience, $reminder->class_id, $reminder->arm_id ?? null) as $person) {
             $reached = false;
             if (EmailAddress::isReal($person['email'])) {
                 SendEmailJob::dispatch(

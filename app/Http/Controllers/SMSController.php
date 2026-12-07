@@ -61,6 +61,7 @@ class SMSController extends Controller
             // Instead of typing numbers: every parent, a class's parents, or all staff.
             'audience'     => 'nullable|in:parents,staff',
             'class_id'     => 'nullable|integer',
+            'arm_id'       => 'nullable|integer',
             'message'      => 'required|string|max:1600',
             'sender_id'    => 'nullable|string|max:11',
         ]);
@@ -68,7 +69,7 @@ class SMSController extends Controller
         if ($denied = $this->notConfigured($request)) {
             return $denied;
         }
-        $data['recipients'] = array_merge($data['recipients'] ?? [], $this->audiencePhones($data['audience'] ?? null, $data['class_id'] ?? null));
+        $data['recipients'] = array_merge($data['recipients'] ?? [], $this->audiencePhones($data['audience'] ?? null, $data['class_id'] ?? null, $data['arm_id'] ?? null));
         // One message per number (a parent of two children gets it once).
         $data['recipients'] = collect($data['recipients'])
             ->filter(fn ($r) => strlen(SendSMSJob::normaliseNumber((string) $r['phone'])) >= 10)
@@ -99,7 +100,7 @@ class SMSController extends Controller
     }
 
     /** @return array<int, array{phone: string, name: string}> */
-    private function audiencePhones(?string $audience, ?int $classId): array
+    private function audiencePhones(?string $audience, ?int $classId, ?int $armId = null): array
     {
         $db = \Illuminate\Support\Facades\DB::class;
         if ($audience === 'parents') {
@@ -110,6 +111,7 @@ class SMSController extends Controller
                 ->whereNull('students.deleted_at')
                 ->where(fn ($w) => $w->whereNull('students.status')->orWhere('students.status', 'active'))
                 ->when($classId, fn ($w) => $w->where('students.class_id', $classId))
+                ->when($classId && $armId, fn ($w) => $w->where('students.arm_id', $armId))
                 ->select($db::raw('COALESCE(NULLIF(guardians.phone, \'\'), users.phone) as phone'), 'guardians.first_name', 'guardians.last_name');
 
             return $q->get()->filter(fn ($g) => $g->phone)

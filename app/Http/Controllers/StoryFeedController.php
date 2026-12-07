@@ -53,6 +53,52 @@ class StoryFeedController extends Controller
         return $this->postableClassIds($u) ?? [];
     }
 
+    /**
+     * The (class, arm) sections a student or parent belongs to, as "classId:armId" — a class story
+     * sent to some arms only reaches them if theirs is one. Null = no arm limit (staff).
+     */
+    private function viewerSections(User $u): ?array
+    {
+        if ($this->isLeadership($u)) {
+            return null;
+        }
+        if (! $this->hasSections()) {
+            return null;
+        }
+        $hasArm = \Illuminate\Support\Facades\Schema::hasColumn('students', 'arm_id');
+        $cols = $hasArm ? ['students.class_id', 'students.arm_id'] : ['students.class_id'];
+        $pairs = fn ($rows) => collect($rows)->flatMap(fn ($s) => [$s->class_id . ':' . ((int) ($s->arm_id ?? 0)), $s->class_id . ':*'])->unique()->values()->all();
+        if ($student = Student::where('user_id', $u->id)->first()) {
+            return $pairs([$student]);
+        }
+        if ($guardian = Guardian::where('user_id', $u->id)->first()) {
+            return $pairs(DB::table('guardian_students')->join('students', 'students.id', '=', 'guardian_students.student_id')
+                ->where('guardian_students.guardian_id', $guardian->id)->whereNull('students.deleted_at')->get($cols));
+        }
+
+        return null;
+    }
+
+    private function hasSections(): bool
+    {
+        return \Illuminate\Support\Facades\Schema::hasColumn('stories', 'visible_to_sections');
+    }
+
+    /** Only stories sent to the whole class, or to one of these sections. */
+    private function limitToSections($query, ?array $sections)
+    {
+        if ($sections === null || ! $this->hasSections()) {
+            return $query;
+        }
+
+        return $query->where(function ($w) use ($sections) {
+            $w->whereNull('visible_to_sections');
+            foreach ($sections as $sec) {
+                $w->orWhereJsonContains('visible_to_sections', $sec);
+            }
+        });
+    }
+
     /** Classes this user may post a class story to (null = any). */
     private function postableClassIds(User $u): ?array
     {
@@ -93,10 +139,12 @@ class StoryFeedController extends Controller
     {
         $classIds = $this->viewerClassIds($u);
         $school = $this->schoolVisibilities($u);
+        $sections = $this->viewerSections($u);
 
-        return $query->where(function ($w) use ($classIds, $school) {
-            $w->whereIn('visibility', $school)->orWhere(function ($c) use ($classIds) {
+        return $query->where(function ($w) use ($classIds, $school, $sections) {
+            $w->whereIn('visibility', $school)->orWhere(function ($c) use ($classIds, $sections) {
                 $c->where('visibility', 'class_specific');
+                $this->limitToSections($c, $sections);
                 if ($classIds !== null) {
                     $c->where(function ($x) use ($classIds) {
                         $x->whereRaw('1 = 0');
@@ -135,6 +183,11 @@ class StoryFeedController extends Controller
                 }
                 $classIds = [$cid];
             }
+            $this->limitToSections($q, $this->viewerSections($u));
+            // Filter: one arm of the chosen class (its own posts and whole-class posts).
+            if ($request->filled('class_id') && $request->filled('arm_id') && $this->hasSections()) {
+                $this->limitToSections($q, [(int) $request->class_id . ':' . (int) $request->arm_id, (int) $request->class_id . ':*']);
+            }
             if ($classIds !== null) {
                 if (! $classIds) {
                     return response()->json(['stories' => [], 'classes' => [], 'can_post' => $this->postableClassIds($u) !== []]);
@@ -164,6 +217,18 @@ class StoryFeedController extends Controller
         }
         $leader = $this->isLeadership($u);
         $classNames = DB::table('classes')->pluck('name', 'id');
+        $armNames = \Illuminate\Support\Facades\Schema::hasTable('arms') ? DB::table('arms')->pluck('name', 'id') : collect();
+        $label = function (Story $s) use ($classNames, $armNames) {
+            if (! empty($s->visible_to_sections)) {
+                return collect($s->visible_to_sections)->map(function ($sec) use ($classNames, $armNames) {
+                    [$c, $a] = array_pad(explode(':', (string) $sec), 2, 0);
+
+                    return trim(($classNames[(int) $c] ?? '') . ($a === '*' ? '' : ' ' . ($armNames[(int) $a] ?? '')));
+                })->filter()->values();
+            }
+
+            return collect($s->visible_to_classes ?? [])->map(fn ($id) => $classNames[$id] ?? null)->filter()->values();
+        };
 
         $postable = $this->postableClassIds($u);
         $viewable = $this->viewerClassIds($u);
@@ -179,7 +244,7 @@ class StoryFeedController extends Controller
                 'author' => $s->author?->name,
                 'author_role' => $s->author?->role,
                 'author_id' => $s->user_id,
-                'classes' => collect($s->visible_to_classes ?? [])->map(fn ($id) => $classNames[$id] ?? null)->filter()->values(),
+                'classes' => $label($s),
                 'created_at' => $s->created_at,
                 'likes' => (int) $s->reactions_count,
                 'views' => (int) ($views[$s->id] ?? 0),
@@ -195,6 +260,11 @@ class StoryFeedController extends Controller
             'classes' => DB::table('classes')
                 ->when($scope === 'class' && $viewable !== null, fn ($c) => $c->whereIn('id', $viewable ?: [0]))
                 ->orderBy('name')->get(['id', 'name']),
+            // Arms of each class (class_arm), for posting to / filtering by some arms only.
+            'arms' => $this->hasSections() && \Illuminate\Support\Facades\Schema::hasTable('class_arm')
+                ? DB::table('class_arm')->join('arms', 'arms.id', '=', 'class_arm.arm_id')->orderBy('arms.name')
+                    ->get(['class_arm.class_id', 'arms.id', 'arms.name'])
+                : [],
             'post_classes' => $postable === null
                 ? DB::table('classes')->orderBy('name')->get(['id', 'name'])
                 : DB::table('classes')->whereIn('id', $postable ?: [0])->orderBy('name')->get(['id', 'name']),
@@ -209,6 +279,9 @@ class StoryFeedController extends Controller
             'scope' => 'required|in:school,class',
             'class_ids' => 'required_if:scope,class|array',
             'class_ids.*' => 'integer|exists:classes,id',
+            // Some arms only: ["classId:armId", …] (each class must be one of class_ids). Empty = whole classes.
+            'sections' => 'nullable|array',
+            'sections.*' => ['string', 'regex:/^\d+:(\d+|\*)$/'],
             'title' => 'nullable|string|max:255',
             'content' => 'nullable|string|max:10000',
             'media' => 'nullable|array|max:10',
@@ -231,7 +304,21 @@ class StoryFeedController extends Controller
             }
         }
 
-        $story = Story::create([
+        $sections = null;
+        if ($data['scope'] === 'class' && ! empty($data['sections']) && $this->hasSections()) {
+            $ids = array_map('intval', $data['class_ids']);
+            $sections = collect($data['sections'])->filter(fn ($sec) => in_array((int) explode(':', $sec)[0], $ids, true))->unique()->values()->all() ?: null;
+            // A chosen class with none of its arms picked goes to the whole class ("classId:*").
+            if ($sections !== null) {
+                foreach ($ids as $cid) {
+                    if (! collect($sections)->contains(fn ($sec) => (int) explode(':', $sec)[0] === $cid)) {
+                        $sections[] = $cid . ':*';
+                    }
+                }
+            }
+        }
+
+        $story = Story::create(($this->hasSections() ? ['visible_to_sections' => $sections] : []) + [
             'school_id' => $this->getSchoolIdFromTenant($request),
             'user_id' => $u->id,
             'title' => $data['title'] ?? null,
@@ -302,6 +389,13 @@ class StoryFeedController extends Controller
                 ? DB::table('guardians')->join('guardian_students', 'guardian_students.guardian_id', '=', 'guardians.id')
                     ->join('students', 'students.id', '=', 'guardian_students.student_id')
                     ->whereIn('students.class_id', $story->visible_to_classes ?? [])->whereNotNull('guardians.user_id')
+                    ->when(! empty($story->visible_to_sections), fn ($q) => $q->where(function ($w) use ($story) {
+                        foreach ($story->visible_to_sections as $sec) {
+                            [$c, $a] = array_pad(explode(':', (string) $sec), 2, '0');
+                            $w->orWhere(fn ($x) => $x->where('students.class_id', (int) $c)
+                                ->when($a !== '*', fn ($y) => (int) $a ? $y->where('students.arm_id', (int) $a) : $y->whereNull('students.arm_id')));
+                        }
+                    }))
                     ->distinct()->pluck('guardians.user_id')
                 : (in_array($story->visibility, ['public', 'parents', 'guardians'], true)
                     ? DB::table('guardians')->whereNotNull('user_id')->pluck('user_id') : collect());

@@ -13,6 +13,7 @@ class Story extends Model
     use HasFactory, SoftDeletes;
 
     protected $fillable = [
+        'visible_to_sections',
         'school_id',
         'user_id',
         'title',
@@ -38,6 +39,7 @@ class Story extends Model
     protected $casts = [
         'media' => 'array',
         'visible_to_classes' => 'array',
+        'visible_to_sections' => 'array',
         'tags' => 'array',
         'is_pinned' => 'boolean',
         'is_active' => 'boolean',

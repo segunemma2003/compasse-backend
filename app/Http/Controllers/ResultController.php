@@ -676,8 +676,9 @@ class ResultController extends Controller
             $resultType = $request->input('result_type', 'end_term');
             \App\Support\ResultFreshness::ensure((int) $classId, (int) $request->term_id, (int) $request->academic_year_id, (string) $resultType);
 
+            $armId = (int) $request->input('arm_id');   // one arm of the class
             $results = StudentResult::where('class_id', $classId)
-                ->whereHas('student')
+                ->whereHas('student', fn ($q) => $q->when($armId > 0, fn ($w) => $w->where('arm_id', $armId)))
                 ->where('term_id', $request->term_id)
                 ->where('academic_year_id', $request->academic_year_id)
                 ->where('result_type', $resultType)

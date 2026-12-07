@@ -163,7 +163,7 @@ class BroadsheetController extends Controller
         $publishedOnly = $request->boolean('published_only');
 
         $query = StudentResult::query()
-            ->whereHas('student') // students deleted from the school are left off
+            ->whereHas('student', fn ($q) => $q->when((int) $request->input('arm_id') > 0, fn ($w) => $w->where('arm_id', (int) $request->input('arm_id')))) // students deleted from the school are left off; ?arm_id= one arm
             ->where('class_id', $classId)
             ->where('term_id', $request->term_id)
             ->where('academic_year_id', $request->academic_year_id)

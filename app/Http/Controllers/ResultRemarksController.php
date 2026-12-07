@@ -41,7 +41,7 @@ class ResultRemarksController extends Controller
         if (! $rights['see']) {
             return $this->forbiddenResponse('That is not one of your classes.');
         }
-        $students = Student::where('class_id', $v['class_id'])->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
+        $students = Student::where('class_id', $v['class_id'])->when((int) request()->input('arm_id') > 0, fn ($q) => $q->where('arm_id', (int) request()->input('arm_id')))->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name', 'admission_number']);
         $ids = $students->pluck('id');
         $results = StudentResult::whereIn('student_id', $ids)->where('term_id', $v['term_id'])->where('academic_year_id', $v['academic_year_id'])

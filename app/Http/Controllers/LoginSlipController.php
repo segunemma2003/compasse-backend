@@ -41,6 +41,7 @@ class LoginSlipController extends Controller
         $data = $request->validate([
             'type' => 'nullable|in:students,parents,staff',
             'class_id' => 'nullable|integer|exists:classes,id',
+            'arm_id' => 'nullable|integer',
             'student_ids' => 'nullable|array|max:1000',
             'student_ids.*' => 'integer',
             'ids' => 'nullable|array|max:1000',
@@ -111,11 +112,12 @@ class LoginSlipController extends Controller
         $type = $request->query('type', 'parents');
         $classId = $request->filled('class_id') ? (int) $request->class_id : null;
         $rows = match ($type) {
-            'students' => Student::with('class:id,name')->whereNotNull('user_id')->when($classId, fn ($q) => $q->where('class_id', $classId))
+            'students' => Student::with('class:id,name')->whereNotNull('user_id')->when($classId, fn ($q) => $q->where('class_id', $classId))->when((int) request()->input('arm_id') > 0, fn ($q) => $q->where('arm_id', (int) request()->input('arm_id')))
                 ->orderBy('first_name')->get()->map(fn ($s) => ['id' => $s->id, 'name' => trim("{$s->first_name} {$s->last_name}"), 'detail' => $s->class?->name]),
             'staff' => collect($this->staff([]))->map(fn ($p) => ['id' => $p[0]->id, 'name' => $p[1], 'detail' => $p[2]]),
             default => Guardian::with(['students:id,first_name,last_name,class_id'])->whereNotNull('user_id')
-                ->when($classId, fn ($q) => $q->whereHas('students', fn ($s) => $s->where('students.class_id', $classId)))
+                ->when($classId, fn ($q) => $q->whereHas('students', fn ($s) => $s->where('students.class_id', $classId)
+                    ->when((int) request()->input('arm_id') > 0, fn ($w) => $w->where('students.arm_id', (int) request()->input('arm_id')))))
                 ->orderBy('first_name')->get()
                 ->map(fn ($g) => ['id' => $g->id, 'name' => trim("{$g->first_name} {$g->last_name}"), 'detail' => 'Parent of ' . $g->students->map(fn ($c) => trim("{$c->first_name} {$c->last_name}"))->implode(', ')]),
         };
@@ -126,7 +128,7 @@ class LoginSlipController extends Controller
     private function students(?int $classId, array $ids): array
     {
         return Student::with('class:id,name')
-            ->when($classId, fn ($q) => $q->where('class_id', $classId))
+            ->when($classId, fn ($q) => $q->where('class_id', $classId))->when((int) request()->input('arm_id') > 0, fn ($q) => $q->where('arm_id', (int) request()->input('arm_id')))
             ->when($ids, fn ($q) => $q->whereIn('id', $ids))
             ->whereNotNull('user_id')->orderBy('first_name')->orderBy('last_name')->get()
             ->map(fn ($s) => ($u = User::find($s->user_id)) ? [$u, trim("{$s->first_name} {$s->last_name}"), $s->class?->name, $u->username ?: ($s->admission_number ?: $u->email)] : null)
@@ -140,7 +142,8 @@ class LoginSlipController extends Controller
         if ($ids) {
             $q->whereIn('id', $ids);
         } elseif ($classId) {
-            $q->whereHas('students', fn ($s) => $s->where('students.class_id', $classId));
+            $q->whereHas('students', fn ($s) => $s->where('students.class_id', $classId)
+                ->when((int) request()->input('arm_id') > 0, fn ($w) => $w->where('students.arm_id', (int) request()->input('arm_id'))));
         }
 
         return $q->orderBy('first_name')->get()

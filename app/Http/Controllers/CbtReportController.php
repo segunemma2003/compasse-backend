@@ -110,13 +110,19 @@ class CbtReportController extends Controller
         $answers = DB::table('answers')->whereIn('exam_attempt_id', $attempts->pluck('id'))->get(['exam_attempt_id', 'question_id', 'is_correct', 'marks_obtained'])
             ->groupBy('exam_attempt_id');
 
-        $students = Student::where('class_id', $exam->class_id)
+        $students = Student::where('class_id', $exam->class_id)->when((int) request()->input('arm_id') > 0, fn ($q) => $q->where('arm_id', (int) request()->input('arm_id')))
             ->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name', 'admission_number']);
-        // Students who sat it but have since left the class still appear.
+        // Students who sat it but have since left the class still appear (with an arm chosen: only that arm's).
+        $armId = (int) request()->input('arm_id');
         $extra = $attempts->keys()->diff($students->pluck('id'));
         if ($extra->isNotEmpty()) {
-            $students = $students->concat(Student::whereIn('id', $extra)->get(['id', 'first_name', 'last_name', 'admission_number']));
+            $students = $students->concat(Student::whereIn('id', $extra)->when($armId > 0, fn ($q) => $q->where('arm_id', $armId))
+                ->get(['id', 'first_name', 'last_name', 'admission_number']));
+        }
+        if ($armId > 0) {
+            $attempts = $attempts->only($students->pluck('id')->all());
+            $answers = $answers->only($attempts->pluck('id')->all());
         }
 
         $school = School::first();
@@ -178,7 +184,7 @@ class CbtReportController extends Controller
         $pass = (float) ($exam->passing_marks ?? 0);
 
         return response()->json([
-            'exam' => ['id' => $exam->id, 'name' => $exam->name, 'subject' => $exam->subject?->name, 'class' => $exam->class?->name,
+            'exam' => ['id' => $exam->id, 'name' => $exam->name, 'subject' => $exam->subject?->name, 'class' => $exam->class?->name, 'class_id' => $exam->class_id,
                 'total_marks' => $total, 'pass_mark' => $pass, 'questions' => $qCount],
             'summary' => [
                 'students' => $rows->count(), 'sat' => $sat, 'not_taken' => $rows->where('status', 'not_taken')->count(),

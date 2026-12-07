@@ -10,7 +10,7 @@ class EventReminder extends Model
     public const AUDIENCES = ['everyone', 'parents', 'class_parents', 'staff', 'teachers', 'students'];
 
     protected $fillable = [
-        'event_id', 'audience', 'class_id', 'subject', 'message',
+        'event_id', 'audience', 'class_id', 'arm_id', 'subject', 'message',
         'send_at', 'status', 'recipients_count', 'sent_at', 'created_by',
     ];
 
