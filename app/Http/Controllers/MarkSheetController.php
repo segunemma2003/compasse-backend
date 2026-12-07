@@ -44,6 +44,8 @@ class MarkSheetController extends Controller
         if ($denied = $this->assertCanManageSubjectResource($request->user(), (int) $data['subject_id'], (int) $data['class_id'], 'mark sheet')) {
             return $denied;
         }
+        // A teacher given the subject for one arm only sees and scores that arm.
+        $data['arm_limit'] = $this->subjectArmLimit($request->user(), (int) $data['subject_id'], (int) $data['class_id']);
 
         return $data;
     }
@@ -111,6 +113,7 @@ class MarkSheetController extends Controller
         $students = Student::where('class_id', $ctx['class_id'])
             // Optional section (arm), like "JSS ONE · DIAMOND".
             ->when($request->filled('arm_id'), fn ($q) => $q->where('arm_id', (int) $request->arm_id))
+            ->when($ctx['arm_limit'] ?? null, fn ($q, $arms) => $q->whereIn('arm_id', $arms))
             ->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name', 'admission_number']);
         $ids = $students->pluck('id');
@@ -137,7 +140,9 @@ class MarkSheetController extends Controller
         });
 
         return response()->json($layout + ['academic_year_id' => (int) $ctx['academic_year_id'], 'rows' => $rows,
-            'can_edit_columns' => self::canEditColumns($request->user())]);
+            'can_edit_columns' => self::canEditColumns($request->user()),
+            // The arms this teacher scores (null = all): "Your arm: GOLD".
+            'my_arms' => ($ctx['arm_limit'] ?? null) ? DB::table('arms')->whereIn('id', $ctx['arm_limit'])->pluck('name')->all() : null]);
     }
 
     /** POST /assessments/marksheet {class_id, subject_id, term_id, academic_year_id?, columns?, rows: [{student_id, values: {key: score|null}}]} */
@@ -174,7 +179,7 @@ class MarkSheetController extends Controller
                     'max' => (float) ($e['max'] ?? 10), 'exists' => false, 'mid_term' => (bool) ($e['mid_term'] ?? false)];
             }
         }
-        $classStudents = Student::where('class_id', $ctx['class_id'])->pluck('id')->map(fn ($id) => (int) $id)->all();
+        $classStudents = Student::where('class_id', $ctx['class_id'])->when($ctx['arm_limit'] ?? null, fn ($q, $arms) => $q->whereIn('arm_id', $arms))->pluck('id')->map(fn ($id) => (int) $id)->all();
         $teacherId = DB::table('teachers')->where('user_id', $request->user()->id)->value('id');
         $schoolId = School::first()?->id;
         // exams.created_by references teachers.id (not users.id). When an admin
@@ -421,6 +426,7 @@ class MarkSheetController extends Controller
     {
         $students = Student::where('class_id', $ctx['class_id'])
             ->when($request->filled('arm_id'), fn ($q) => $q->where('arm_id', (int) $request->arm_id))
+            ->when($ctx['arm_limit'] ?? null, fn ($q, $arms) => $q->whereIn('arm_id', $arms))
             ->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'active'))
             ->orderBy('first_name')->orderBy('last_name')->get(['id', 'first_name', 'last_name', 'admission_number']);
         $grades = DB::table('subject_grades')->where('subject_id', $ctx['subject_id'])->where('term_id', $ctx['term_id'])
@@ -442,7 +448,7 @@ class MarkSheetController extends Controller
     {
         $request->validate(['rows' => 'required|array', 'rows.*.student_id' => 'required|integer', 'rows.*.grade' => 'nullable|string|max:50']);
         $options = collect(self::gradeOptions((int) $ctx['subject_id'], (int) $ctx['class_id']))->keyBy('grade');
-        $inClass = Student::where('class_id', $ctx['class_id'])->pluck('id')->map(fn ($x) => (int) $x)->all();
+        $inClass = Student::where('class_id', $ctx['class_id'])->when($ctx['arm_limit'] ?? null, fn ($q, $arms) => $q->whereIn('arm_id', $arms))->pluck('id')->map(fn ($x) => (int) $x)->all();
         $saved = 0;
         foreach ($request->input('rows') as $row) {
             $sid = (int) $row['student_id'];

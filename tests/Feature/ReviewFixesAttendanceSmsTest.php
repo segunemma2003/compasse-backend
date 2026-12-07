@@ -188,13 +188,18 @@ class ReviewFixesAttendanceSmsTest extends TestCase
         $this->assertSame(['enabled' => true, 'sender_name' => 'QUIVER SCHO'], \App\Support\SchoolMessaging::forTenant('t-1'), 'at most 11 characters');
         $this->assertFalse(\App\Support\SchoolMessaging::forTenant('t-2')['enabled'], 'per school');
 
-        // A school that has not been given it does not send through the platform's SMS account.
+        // SMS is provided by Compasse for every school: a school's own account details are ignored;
+        // the sender name the school had approved is kept.
         \App\Support\PlatformSettings::set('sms_provider', 'smslive247');
         \App\Support\PlatformSettings::set('sms_api_key', 'platform-key');
-        $this->assertFalse(\App\Support\SchoolIntegrationSettings::forSchool(1)->hasSms());
+        \App\Support\PlatformSettings::set('sms_sender_id', 'Compasse');
+        $this->assertTrue(\App\Support\SchoolIntegrationSettings::forSchool(1)->hasSms());
         $this->setting('sms_provider', 'termii');
         $this->setting('sms_api_key', 'own-key');
-        $this->assertSame('own-key', \App\Support\SchoolIntegrationSettings::forSchool(1)->smsApiKey, "the school's own account still works");
+        $this->setting('sms_sender_id', 'QUIVER SCH');
+        $own = \App\Support\SchoolIntegrationSettings::forSchool(1);
+        $this->assertSame('platform-key', $own->smsApiKey);
+        $this->assertSame('QUIVER SCH', $own->smsSenderId);
     }
 
     public function test_clock_ins_count_on_the_report_card(): void

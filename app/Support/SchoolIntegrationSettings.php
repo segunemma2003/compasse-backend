@@ -45,11 +45,11 @@ class SchoolIntegrationSettings
             ->whereIn('key', $keys)
             ->pluck('value', 'key');
 
-        // Attendance messaging from Compasse (switched on by the super admin): the platform's SMS
-        // account under the school's sender name. Otherwise the school's own account, if it has one —
-        // the platform's account is not used for schools that have not been given it.
+        // SMS is provided by Compasse for every school (schools no longer set up their own SMS
+        // account): the platform's account, under the sender name Compasse gave the school, else the
+        // sender name the school already had approved, else Compasse's.
         $managed = SchoolMessaging::current();
-        $own = self::str($rows['sms_provider'] ?? null);
+        $sender = $managed['sender_name'] ?? self::str($rows['sms_sender_id'] ?? null) ?? PlatformSettings::get('sms_sender_id');
 
         return new self(
             smtpHost: self::str($rows['smtp_host'] ?? null),
@@ -57,10 +57,10 @@ class SchoolIntegrationSettings
             smtpUser: self::str($rows['smtp_user'] ?? null),
             smtpPassword: self::str($rows['smtp_password'] ?? null),
             smtpFrom: self::str($rows['smtp_from'] ?? null),
-            smsProvider: $managed['enabled'] ? PlatformSettings::get('sms_provider') : $own,
-            smsApiKey: $managed['enabled'] ? PlatformSettings::get('sms_api_key') : ($own ? self::str($rows['sms_api_key'] ?? null) : null),
-            smsSenderId: $managed['enabled'] ? ($managed['sender_name'] ?? PlatformSettings::get('sms_sender_id')) : self::str($rows['sms_sender_id'] ?? null),
-            smsUsername: $managed['enabled'] ? PlatformSettings::get('sms_username') : ($own ? self::str($rows['sms_username'] ?? null) : null),
+            smsProvider: PlatformSettings::get('sms_provider'),
+            smsApiKey: PlatformSettings::get('sms_api_key'),
+            smsSenderId: $sender,
+            smsUsername: PlatformSettings::get('sms_username'),
         );
     }
 

@@ -372,19 +372,36 @@ abstract class Controller
             }
         }
 
-        // Subject-teacher roster via enrollment
-        $subjectIds = DB::table('teacher_subjects')
+        // Subject-teacher roster via enrollment — only their arm where they teach the subject to one arm.
+        $hasArm = Schema::hasColumn('teacher_subjects', 'arm_id');
+        $assignRows = DB::table('teacher_subjects')
             ->where('teacher_id', $teacher->id)
             ->where('status', 'active')
-            ->pluck('subject_id');
+            ->get($hasArm ? ['subject_id', 'arm_id'] : ['subject_id']);
+        $subjectIds = $assignRows->pluck('subject_id')->unique()->values();
+        // subject id => arm ids, or null = every arm
+        $armsBySubject = $assignRows->groupBy('subject_id')->map(function ($rows) use ($hasArm) {
+            if (! $hasArm || $rows->contains(fn ($r) => $r->arm_id === null)) {
+                return null;
+            }
+
+            return $rows->pluck('arm_id')->map(fn ($a) => (int) $a)->unique()->values()->all();
+        });
+        $limitArms = function ($q, int $subjectId, string $studentsTable = 'students') use ($armsBySubject) {
+            $arms = $armsBySubject[$subjectId] ?? null;
+            if ($arms !== null) {
+                $q->whereIn("{$studentsTable}.arm_id", $arms);
+            }
+
+            return $q;
+        };
 
         if ($subjectIds->isNotEmpty() && Schema::hasTable('student_subjects')) {
-            $studentIds = $studentIds->merge(
-                DB::table('student_subjects')
-                    ->whereIn('subject_id', $subjectIds)
-                    ->where('status', 'active')
-                    ->pluck('student_id')
-            );
+            foreach ($subjectIds as $sid) {
+                $q = DB::table('student_subjects')->join('students', 'students.id', '=', 'student_subjects.student_id')
+                    ->where('student_subjects.subject_id', $sid)->where('student_subjects.status', 'active');
+                $studentIds = $studentIds->merge($limitArms($q, (int) $sid)->pluck('student_subjects.student_id'));
+            }
 
             // Mandatory subjects with no pivot rows yet → whole class for that subject
             $mandatory = DB::table('subjects')
@@ -402,7 +419,7 @@ abstract class Controller
 
                 if (! $hasEnrollment) {
                     $studentIds = $studentIds->merge(
-                        DB::table('students')->where('class_id', $subject->class_id)->pluck('id')
+                        $limitArms(DB::table('students')->where('class_id', $subject->class_id), (int) $subject->id)->pluck('id')
                     );
                 }
             }
@@ -492,6 +509,40 @@ abstract class Controller
         }
 
         return null;
+    }
+
+    /**
+     * The arms of a class whose pupils $user may score in a subject: null = the whole class
+     * (leadership, the class's own class teacher, or a subject teacher with no arm set). A teacher
+     * given the subject for one arm, or an arm's class teacher, gets only those arms.
+     *
+     * @return int[]|null
+     */
+    protected function subjectArmLimit(User $user, int $subjectId, int $classId): ?array
+    {
+        if (in_array($user->role, self::ADMIN_ROLES, true) || in_array($user->role, self::SCHOOL_WIDE_ROLES, true)
+            || array_intersect(UserEffectiveRoles::forUser($user), self::SCHOOL_WIDE_ROLES) !== []) {
+            return null;
+        }
+        $teacher = $user->teacher;
+        if (! $teacher || ! Schema::hasColumn('teacher_subjects', 'arm_id')) {
+            return null;
+        }
+        if (DB::table('classes')->where('id', $classId)->where('class_teacher_id', $teacher->id)->exists()) {
+            return null;
+        }
+        $rows = DB::table('teacher_subjects')->where('teacher_id', $teacher->id)->where('subject_id', $subjectId)->where('status', 'active')
+            ->where(fn ($q) => $q->whereNull('class_id')->orWhere('class_id', $classId))->pluck('arm_id');
+        if ($rows->contains(fn ($a) => $a === null)) {
+            return null;
+        }
+        $arms = $rows->map(fn ($a) => (int) $a);
+        if (Schema::hasTable('class_arm')) {
+            $arms = $arms->merge(DB::table('class_arm')->where('class_id', $classId)->where('class_teacher_id', $teacher->id)->whereNotNull('arm_id')->pluck('arm_id')->map(fn ($a) => (int) $a));
+        }
+        $arms = $arms->unique()->values()->all();
+
+        return $arms === [] ? null : $arms;
     }
 
     /** Whether $studentId is visible to $user under teacher/guardian scoping rules. */

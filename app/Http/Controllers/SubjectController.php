@@ -36,6 +36,20 @@ class SubjectController extends Controller
 
             $subjects = $query->get();
 
+            // Teachers per arm: [{teacher_id, name, arm_id, arm_name}] (arm null = the whole class).
+            if (\Illuminate\Support\Facades\Schema::hasColumn('teacher_subjects', 'arm_id') && $subjects->isNotEmpty()) {
+                $rows = \Illuminate\Support\Facades\DB::table('teacher_subjects')
+                    ->join('teachers', 'teachers.id', '=', 'teacher_subjects.teacher_id')
+                    ->leftJoin('arms', 'arms.id', '=', 'teacher_subjects.arm_id')
+                    ->whereIn('teacher_subjects.subject_id', $subjects->pluck('id'))->where('teacher_subjects.status', 'active')
+                    ->get(['teacher_subjects.subject_id', 'teacher_subjects.teacher_id', 'teachers.first_name', 'teachers.last_name', 'teacher_subjects.arm_id', 'arms.name as arm_name'])
+                    ->groupBy('subject_id');
+                $subjects->each(fn ($s) => $s->setAttribute('teacher_assignments', ($rows[$s->id] ?? collect())->map(fn ($r) => [
+                    'teacher_id' => (int) $r->teacher_id, 'name' => trim("{$r->first_name} {$r->last_name}"),
+                    'arm_id' => $r->arm_id ? (int) $r->arm_id : null, 'arm_name' => $r->arm_name,
+                ])->values()));
+            }
+
             // Add counts safely – pivot/related tables may not exist on a fresh tenant
             try {
                 $subjects->loadCount(['students', 'assignments', 'exams']);
@@ -353,9 +367,10 @@ class SubjectController extends Controller
      * List students enrolled in this subject.
      * GET /subjects/{subject}/students
      */
-    public function enrolledStudents(Subject $subject): JsonResponse
+    public function enrolledStudents(Request $request, Subject $subject): JsonResponse
     {
         $students = $subject->students()
+            ->when($request->filled('arm_id'), fn ($q) => $q->where('students.arm_id', (int) $request->arm_id))
             ->with(['class:id,name', 'arm:id,name'])
             ->select('students.id', 'students.first_name', 'students.last_name',
                      'students.admission_number', 'students.class_id', 'students.arm_id', 'students.status')

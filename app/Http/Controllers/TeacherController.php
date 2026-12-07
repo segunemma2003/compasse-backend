@@ -493,10 +493,15 @@ class TeacherController extends Controller
      */
     public function subjects(Teacher $teacher): JsonResponse
     {
+        $hasArm = \Illuminate\Support\Facades\Schema::hasColumn('teacher_subjects', 'arm_id');
         $subjects = $teacher->subjects()
             ->with(['class:id,name'])
-            ->withPivot(['class_id', 'status'])
+            ->withPivot($hasArm ? ['class_id', 'arm_id', 'status'] : ['class_id', 'status'])
             ->get();
+        if ($hasArm) {
+            $armNames = DB::table('arms')->pluck('name', 'id');
+            $subjects->each(fn ($s) => $s->setAttribute('arm_name', $s->pivot->arm_id ? ($armNames[$s->pivot->arm_id] ?? null) : null));
+        }
 
         return response()->json([
             'teacher'  => $teacher,
@@ -514,16 +519,20 @@ class TeacherController extends Controller
         $request->validate([
             'subject_id' => 'required|exists:subjects,id',
             'class_id'   => 'nullable|exists:classes,id',
+            'arm_id'     => 'nullable|integer|exists:arms,id',   // one arm only (none = the whole class)
         ]);
 
         $subjectId = $request->subject_id;
         $classId   = $request->class_id;
+        $hasArm    = \Illuminate\Support\Facades\Schema::hasColumn('teacher_subjects', 'arm_id');
+        $armId     = $hasArm && $request->filled('arm_id') ? (int) $request->arm_id : null;
 
         // Prevent exact duplicate for this teacher.
         $exists = DB::table('teacher_subjects')
             ->where('teacher_id',  $teacher->id)
             ->where('subject_id',  $subjectId)
             ->where('class_id',    $classId)
+            ->when($hasArm, fn ($q) => $q->where('arm_id', $armId))
             ->exists();
 
         if ($exists) {
@@ -536,6 +545,7 @@ class TeacherController extends Controller
             'teacher_id' => $teacher->id,
             'subject_id' => $subjectId,
             'class_id'   => $classId,
+        ] + ($hasArm ? ['arm_id' => $armId] : []) + [
             'status'     => 'active',
             'created_at' => now(),
             'updated_at' => now(),
@@ -560,6 +570,10 @@ class TeacherController extends Controller
 
         if ($classId !== null) {
             $query->where('class_id', $classId ?: null);
+        }
+        // ?arm_id= removes only that arm's assignment (0 = the whole-class one).
+        if ($request->has('arm_id') && \Illuminate\Support\Facades\Schema::hasColumn('teacher_subjects', 'arm_id')) {
+            $query->where('arm_id', (int) $request->query('arm_id') ?: null);
         }
 
         $deleted = $query->delete();
