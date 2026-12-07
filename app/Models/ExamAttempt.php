@@ -12,6 +12,8 @@ class ExamAttempt extends Model
     use HasFactory;
 
     protected $fillable = [
+        'reopened_until',
+        'reset_note',
         'exam_id',
         'student_id',
         'started_at',
@@ -30,6 +32,7 @@ class ExamAttempt extends Model
     ];
 
     protected $casts = [
+        'reopened_until' => 'datetime',
         'started_at' => 'datetime',
         'completed_at' => 'datetime',
         'identity_verified_at' => 'datetime',

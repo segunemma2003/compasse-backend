@@ -562,6 +562,51 @@ class UserController extends Controller
      * password, not the last-name one this used to set for teachers and
      * students, which anyone who knew the person could guess.
      */
+    /**
+     * POST /users/{id}/password {password?, email?: bool, sign_out?: bool} — the school admin sets (or,
+     * with no password given, resets to a new one) anybody's password: student, parent, teacher, staff
+     * or another admin. The new password is shown to the admin (to hand over or print) and, if asked,
+     * emailed. Their other sessions are signed out so the old password stops working at once.
+     */
+    public function setPassword(Request $request, int $id): JsonResponse
+    {
+        $me = $request->user();
+        if (! in_array($me?->role, ['super_admin', 'school_admin', 'principal', 'vice_principal', 'admin'], true) && ($denied = $this->requireCapability($request, 'user.manage'))) {
+            return $denied;
+        }
+        $v = $request->validate([
+            'password' => 'nullable|string|min:6|max:100',
+            'email' => 'nullable|boolean',
+            'sign_out' => 'nullable|boolean',
+        ]);
+        $user = User::find($id);
+        if (! $user) {
+            return response()->json(['error' => 'User not found'], 404);
+        }
+        if ($user->role === 'super_admin' && $me->role !== 'super_admin') {
+            return $this->forbiddenResponse('The platform owner\'s password cannot be changed here.');
+        }
+        $pass = ($v['password'] ?? null) ?: \Illuminate\Support\Str::password(8, letters: true, numbers: true, symbols: false);
+        $user->update(['password' => $pass]);
+        \App\Support\InitialPassword::remember($user, $pass);
+        if (($v['sign_out'] ?? true) && (int) $user->id !== (int) $me->id && method_exists($user, 'tokens')) {
+            $user->tokens()->delete();
+        }
+        $emailed = false;
+        if (($v['email'] ?? false) && $user->email && ! str_ends_with((string) $user->email, '.local')) {
+            $this->queueCredentialsEmail($user, $pass, $this->getSchoolFromRequest($request));
+            $emailed = true;
+        }
+        \Illuminate\Support\Facades\Log::info('Password set by admin', ['user_id' => $user->id, 'by' => $me->id]);
+
+        return response()->json([
+            'message' => 'Password ' . (($v['password'] ?? null) ? 'updated' : 'reset') . ($emailed ? ' and emailed' : ''),
+            'username' => $user->username ?? $user->email,
+            'password' => $pass,
+            'emailed' => $emailed,
+        ]);
+    }
+
     private function resetAndEmailCredentials(User $user, $school): void
     {
         $newPass = \Illuminate\Support\Str::password(10, letters: true, numbers: true, symbols: false);
@@ -569,7 +614,11 @@ class UserController extends Controller
         // Use plain string — the 'hashed' cast on User handles bcrypt automatically
         $user->update(['password' => $newPass]);
         \App\Support\InitialPassword::remember($user, $newPass);
+        $this->queueCredentialsEmail($user, $newPass, $school);
+    }
 
+    private function queueCredentialsEmail(User $user, string $newPass, $school): void
+    {
         $loginUrl = tenant()?->subdomain
             ? 'https://' . tenant()->subdomain . '.' . config('app.root_domain', 'compasse.net') . '/login'
             : null;

@@ -630,6 +630,15 @@ class StudentController extends Controller
         $presentDays = $records->where('is_absent', false)->count();
         $absentDays  = $records->where('is_absent', true)->count();
 
+        // Parents and students: their own figures only — the day and whether present, nothing about staff.
+        $isFamily = in_array($user?->role, ['guardian', 'parent', 'student'], true);
+        if ($isFamily) {
+            $records = $records->map(fn ($r) => [
+                'date' => $r->date instanceof \DateTimeInterface ? $r->date->format('Y-m-d') : substr((string) $r->date, 0, 10),
+                'status' => $r->status ?: ($r->is_absent ? 'absent' : 'present'),
+            ])->values();
+        }
+
         return response()->json([
             'student' => [
                 'id'               => $student->id,

@@ -43,8 +43,11 @@ class CBTController extends Controller
                 ], 400);
             }
 
+            // Reopened / reset by the school for this student: allowed even outside the exam window.
+            $reopened = CbtResetController::reopened((int) $exam->id, (int) $request->student_id);
+
             // Check if exam is active
-            if (!$exam->isActive()) {
+            if (!$exam->isActive() && ! $reopened) {
                 return response()->json([
                     'error' => 'This exam is not currently active'
                 ], 400);
@@ -72,7 +75,15 @@ class CBTController extends Controller
                                         ->first();
 
             if ($existingAttempt) {
+                if (! $existingAttempt->started_at) {   // reset by the school: the clock starts now
+                    $existingAttempt->update(['started_at' => now(), 'ip_address' => $request->ip(), 'user_agent' => $request->userAgent()]);
+                }
                 return response()->json($this->buildStartPayload($exam, $existingAttempt));
+            }
+
+            // Already sat it: only the school can let them sit it again (Reset).
+            if (ExamAttempt::where('exam_id', $exam->id)->where('student_id', $request->student_id)->whereIn('status', ['completed', 'time_expired'])->exists()) {
+                return response()->json(['error' => 'You have already taken this exam. If something went wrong, ask the school to reset it.'], 403);
             }
 
             // Create new attempt
@@ -284,11 +295,11 @@ class CBTController extends Controller
             ->withCount('questions')
             ->orderBy('start_date', 'desc')
             ->get()
-            ->filter(fn (Exam $exam) => $exam->isActive());
+            ->filter(fn (Exam $exam) => $exam->isActive() || CbtResetController::reopened((int) $exam->id, (int) $student->id));
 
         $attemptsByExam = ExamAttempt::where('student_id', $student->id)
             ->whereIn('exam_id', $exams->pluck('id'))
-            ->orderByDesc('started_at')
+            ->orderByDesc('id')   // the latest attempt (a reset one has no started_at yet)
             ->get()
             ->groupBy('exam_id');
 

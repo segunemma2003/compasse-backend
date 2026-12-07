@@ -956,6 +956,7 @@ Route::prefix('v1')->group(function () {
                     Route::get('exams/{exam}/cbt-report/students/{studentId}',   [\App\Http\Controllers\CbtReportController::class, 'student'])->whereNumber('studentId');
                     Route::get('exams/{exam}/attempts/{attemptId}',              [ExamController::class, 'attemptDetail']);
                     Route::put('exams/{exam}/attempts/{attemptId}/grade',        [ExamController::class, 'gradeAttempt']);
+                    Route::post('exams/{exam}/students/{studentId}/reset',       [\App\Http\Controllers\CbtResetController::class, 'reset'])->whereNumber('studentId');
                     Route::get('exams/{exam}/written-scores', [ExamSubmissionController::class, 'showGrid']);
                     Route::post('exams/{exam}/written-scores', [ExamSubmissionController::class, 'bulkUpsert']);
                     Route::get('broadsheet/class/{classId}/excel', [BroadsheetController::class, 'exportClassExcel']);
@@ -1222,6 +1223,7 @@ Route::prefix('v1')->group(function () {
             Route::post('students/login-slips',           [\App\Http\Controllers\LoginSlipController::class, 'generate']);
             Route::get('students/login-slips/people',     [\App\Http\Controllers\LoginSlipController::class, 'people']);
             Route::post('users/{id}/send-credentials',    [UserController::class, 'sendCredentials']);
+            Route::post('users/{id}/password',            [UserController::class, 'setPassword'])->whereNumber('id');
             Route::post('users/{id}/profile-picture',     [UserController::class, 'uploadProfilePicture']);
             Route::delete('users/{id}/profile-picture',   [UserController::class, 'deleteProfilePicture']);
 

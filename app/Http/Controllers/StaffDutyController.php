@@ -71,6 +71,10 @@ class StaffDutyController extends Controller
     public function index(Request $request): JsonResponse
     {
         $u = $request->user() ?: auth()->user();
+        // Staff information: not for parents or students.
+        if (in_array($u?->role, ['parent', 'guardian', 'student'], true)) {
+            return $this->forbiddenResponse('The duty roster is for staff.');
+        }
         $start = self::weekStart($request->input('week'));
         $day = $request->input('week') ?: now()->toDateString();
         $cols = ['staff_duties.id', 'staff_duties.user_id', 'staff_duties.week_start', 'staff_duties.duty', 'staff_duties.notes', 'users.name'];
