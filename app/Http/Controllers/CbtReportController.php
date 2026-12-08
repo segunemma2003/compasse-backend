@@ -97,6 +97,24 @@ class CbtReportController extends Controller
         return response()->json(['student' => ['id' => $student->id, 'name' => trim("{$student->first_name} {$student->last_name}")], 'attempts' => $rows]);
     }
 
+    /**
+     * Time a student has spent on the exam, in seconds: start to finish; still writing → so far;
+     * stopped without finishing (time ran out, abandoned) → to their last save. Never more than
+     * the exam's duration.
+     */
+    public static function secondsSpent(?object $a, int $durationMinutes): ?int
+    {
+        if (! $a || ! $a->started_at) {
+            return null;
+        }
+        $start = \Illuminate\Support\Carbon::parse($a->started_at);
+        $end = $a->completed_at ? \Illuminate\Support\Carbon::parse($a->completed_at)
+            : ($a->status === 'in_progress' ? now() : \Illuminate\Support\Carbon::parse($a->updated_at ?? $a->started_at));
+        $secs = max(0, (int) $start->diffInSeconds($end, false));
+
+        return $durationMinutes > 0 ? min($secs, $durationMinutes * 60) : $secs;
+    }
+
     public function show(Request $request, Exam $exam): JsonResponse
     {
         if ($denied = $this->assertCanManageExam(Auth::user(), $exam)) {
@@ -130,7 +148,8 @@ class CbtReportController extends Controller
         $total = (float) $exam->total_marks ?: (float) $questions->sum('marks');
         $qCount = $questions->count();
 
-        $rows = $students->map(function ($s) use ($attempts, $answers, $qCount, $total, $grading) {
+        $duration = (int) $exam->duration_minutes;
+        $rows = $students->map(function ($s) use ($attempts, $answers, $qCount, $total, $grading, $duration) {
             $a = $attempts[$s->id] ?? null;
             $ans = $a ? ($answers[$a->id] ?? collect()) : collect();
             $correct = $ans->filter(fn ($x) => (bool) $x->is_correct)->count();
@@ -152,6 +171,7 @@ class CbtReportController extends Controller
                 'awaiting_marking' => $a ? $pending : null,
                 'unanswered' => $a ? max(0, $qCount - $ans->count()) : null,
                 'time_taken_minutes' => $a?->time_taken_minutes,
+                'seconds_spent' => self::secondsSpent($a, $duration),
                 'completed_at' => $a?->completed_at,
             ];
         })->values();
@@ -185,7 +205,7 @@ class CbtReportController extends Controller
 
         return response()->json([
             'exam' => ['id' => $exam->id, 'name' => $exam->name, 'subject' => $exam->subject?->name, 'class' => $exam->class?->name, 'class_id' => $exam->class_id,
-                'total_marks' => $total, 'pass_mark' => $pass, 'questions' => $qCount],
+                'total_marks' => $total, 'pass_mark' => $pass, 'questions' => $qCount, 'duration_minutes' => $duration ?: null],
             'summary' => [
                 'students' => $rows->count(), 'sat' => $sat, 'not_taken' => $rows->where('status', 'not_taken')->count(),
                 'average' => $scores->count() ? round($scores->avg(), 1) : null, 'highest' => $scores->max(), 'lowest' => $scores->min(),
@@ -223,7 +243,8 @@ class CbtReportController extends Controller
         return response()->json([
             'student' => $s ? ['id' => $s->id, 'name' => trim("{$s->first_name} {$s->last_name}"), 'admission_number' => $s->admission_number] : null,
             'attempt' => $attempt ? ['status' => $attempt->status, 'score' => $attempt->total_score, 'percentage' => $attempt->percentage,
-                'started_at' => $attempt->started_at, 'completed_at' => $attempt->completed_at, 'time_taken_minutes' => $attempt->time_taken_minutes] : null,
+                'started_at' => $attempt->started_at, 'completed_at' => $attempt->completed_at, 'time_taken_minutes' => $attempt->time_taken_minutes,
+                'seconds_spent' => self::secondsSpent($attempt, (int) ($exam->duration_minutes ?? 0))] : null,
             'answers' => $rows,
         ]);
     }

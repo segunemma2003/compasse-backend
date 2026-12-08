@@ -71,6 +71,22 @@ class CbtResetAndPasswordTest extends TestCase
         $this->assertSame(0, DB::table('exam_submissions')->count(), 'the old score is gone');
     }
 
+    public function test_time_spent_is_start_to_finish_and_never_more_than_the_exam(): void
+    {
+        $done = (object) ['started_at' => now()->subMinutes(50), 'completed_at' => now()->subMinutes(8), 'status' => 'completed', 'updated_at' => now()];
+        $this->assertSame(42 * 60, \App\Http\Controllers\CbtReportController::secondsSpent($done, 60));
+        $writing = (object) ['started_at' => now()->subMinutes(90), 'completed_at' => null, 'status' => 'in_progress', 'updated_at' => now()];
+        $this->assertSame(60 * 60, \App\Http\Controllers\CbtReportController::secondsSpent($writing, 60), 'capped at the duration');
+        $this->assertNull(\App\Http\Controllers\CbtReportController::secondsSpent((object) ['started_at' => null], 60));
+    }
+
+    public function test_reopen_never_gives_more_than_the_whole_exam(): void
+    {
+        $a = ExamAttempt::forceCreate(['exam_id' => 1, 'student_id' => 7, 'started_at' => now()->subHours(2), 'completed_at' => now()->subHour(), 'status' => 'completed']);
+        app(CbtResetController::class)->reset($this->req($this->user('school_admin'), ['mode' => 'reopen', 'extra_minutes' => 300]), Exam::find(1), 7);
+        $this->assertLessThanOrEqual(1, $a->fresh()->started_at->diffInMinutes(now()), 'the full 60 minutes, not 300');
+    }
+
     public function test_a_teacher_cannot_reset_an_exam(): void
     {
         $res = app(CbtResetController::class)->reset($this->req($this->user('teacher'), ['mode' => 'restart']), Exam::find(1), 7);

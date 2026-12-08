@@ -58,6 +58,7 @@ class CbtResetController extends Controller
             }
             $extra = (int) ($v['extra_minutes'] ?? 10);
             $duration = (int) ($exam->duration_minutes ?: $extra);
+            $extra = min($extra, $duration);   // minutes left to continue with: at most the whole exam
             // The timer counts from started_at: put it back so exactly $extra minutes are left.
             $last->update([
                 'status' => 'in_progress', 'completed_at' => null,
@@ -66,7 +67,7 @@ class CbtResetController extends Controller
                 'reset_note' => trim(($last->reset_note ? $last->reset_note . "\n" : '') . $note . " (+{$extra} min)"),
             ]);
 
-            return response()->json(['message' => "Reopened: {$student->first_name} has {$extra} minute(s) to finish, answers kept.", 'attempt_id' => $last->id]);
+            return response()->json(['message' => "Reopened: {$student->first_name} continues with {$extra} minute(s) left, answers kept.", 'attempt_id' => $last->id]);
         }
 
         DB::transaction(function () use ($attempts, $exam, $studentId, $until, $note) {
