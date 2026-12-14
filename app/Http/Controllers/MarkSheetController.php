@@ -80,7 +80,7 @@ class MarkSheetController extends Controller
         // Every exam paper for the subject this term (a CBT paper and a theory paper add up to the exam score).
         $exams = Exam::where('class_id', $ctx['class_id'])->where('subject_id', $ctx['subject_id'])
             ->where('term_id', $ctx['term_id'])->where('academic_year_id', $ctx['academic_year_id'])
-            ->whereNotIn('status', ['draft', 'cancelled'])
+            ->tap(fn ($q) => \App\Support\ExamScope::counted($q))
             ->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))
             ->orderByDesc('is_cbt')->orderBy('id')->get();
         foreach ($exams as $exam) {
@@ -316,7 +316,7 @@ class MarkSheetController extends Controller
         $source = ContinuousAssessment::where('class_id', $ctx['class_id'])->where('subject_id', $ctx['subject_id'])
             ->where('term_id', $ctx['term_id'])->orderBy('assessment_date')->orderBy('id')->get();
         $theory = Exam::where('class_id', $ctx['class_id'])->where('subject_id', $ctx['subject_id'])->where('term_id', $ctx['term_id'])
-            ->where('academic_year_id', $ctx['academic_year_id'])->where('is_cbt', false)->whereNotIn('status', ['draft', 'cancelled'])
+            ->where('academic_year_id', $ctx['academic_year_id'])->where('is_cbt', false)->tap(fn ($q) => \App\Support\ExamScope::counted($q))
             ->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))->orderBy('id')->first();
         if ($source->isEmpty()) {
             return response()->json(['message' => 'Save this subject\'s mark sheet first, then copy its columns.'], 422);
@@ -335,7 +335,7 @@ class MarkSheetController extends Controller
                 }
                 $existing = ContinuousAssessment::where('class_id', $ctx['class_id'])->where('subject_id', $sub->id)->where('term_id', $ctx['term_id'])->pluck('id');
                 $exams = Exam::where('class_id', $ctx['class_id'])->where('subject_id', $sub->id)->where('term_id', $ctx['term_id'])
-                    ->where('academic_year_id', $ctx['academic_year_id'])->whereNotIn('status', ['draft', 'cancelled'])->pluck('id');
+                    ->where('academic_year_id', $ctx['academic_year_id'])->tap(fn ($q) => \App\Support\ExamScope::counted($q))->pluck('id');
                 $hasScores = ($existing->isNotEmpty() && DB::table('ca_scores')->whereIn('continuous_assessment_id', $existing)->exists())
                     || ($exams->isNotEmpty() && \Illuminate\Support\Facades\Schema::hasTable('exam_submissions') && DB::table('exam_submissions')->whereIn('exam_id', $exams)->exists());
                 if ($hasScores) {

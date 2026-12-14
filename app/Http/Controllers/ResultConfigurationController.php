@@ -428,7 +428,7 @@ class ResultConfigurationController extends Controller
                 }
                 // Theory exam marks: the exam share less any CBT paper.
                 $exams = DB::table('exams')->where('class_id', $sub->class_id)->where('subject_id', $sub->id)->where('term_id', $termId)
-                    ->whereNotIn('status', ['draft', 'cancelled'])->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))->get();
+                    ->tap(fn ($q) => \App\Support\ExamScope::counted($q))->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))->get();
                 $cbt = (float) $exams->where('is_cbt', true)->sum('total_marks');
                 foreach ($exams->where('is_cbt', false)->take(1) as $ex) {
                     $max = $cbt > 0 ? max($examWeight - $cbt, 10) : $examWeight;

@@ -149,13 +149,17 @@ class CbtReportController extends Controller
         $qCount = $questions->count();
 
         $duration = (int) $exam->duration_minutes;
-        $rows = $students->map(function ($s) use ($attempts, $answers, $qCount, $total, $grading, $duration) {
+        $qMarks = \App\Support\CbtScore::questionMarks((int) $exam->id);
+        $rows = $students->map(function ($s) use ($attempts, $answers, $qCount, $total, $grading, $duration, $qMarks) {
             $a = $attempts[$s->id] ?? null;
             $ans = $a ? ($answers[$a->id] ?? collect()) : collect();
             $correct = $ans->filter(fn ($x) => (bool) $x->is_correct)->count();
             $wrong = $ans->filter(fn ($x) => $x->is_correct !== null && ! $x->is_correct)->count();
             $pending = $ans->filter(fn ($x) => $x->is_correct === null)->count();
-            $score = $a ? (float) ($a->total_score ?? $ans->sum('marks_obtained')) : null;
+            // Marks out of the exam's total (raw marks scaled when the questions add up to more or less).
+            $score = $a ? ($a->total_score !== null
+                ? min((float) $a->total_score, $total ?: (float) $a->total_score)
+                : \App\Support\CbtScore::scale((float) $ans->sum('marks_obtained'), $total, $qMarks)['score']) : null;
             $pct = $a && $total > 0 ? round($score / $total * 100, 1) : null;
 
             return [

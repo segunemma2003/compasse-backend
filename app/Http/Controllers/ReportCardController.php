@@ -237,7 +237,7 @@ class ReportCardController extends Controller
                 ->groupBy('subject_id')->pluck(\Illuminate\Support\Facades\DB::raw('SUM(total_marks)'), 'subject_id')->map(fn ($v) => (float) $v);
             $examMaxBySubject = \Illuminate\Support\Facades\DB::table('exams')
                 ->where('class_id', $result->class_id)->where('term_id', $result->term_id)->where('academic_year_id', $result->academic_year_id)
-                ->whereNotIn('status', ['draft', 'cancelled'])->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))
+                ->tap(fn ($q) => \App\Support\ExamScope::counted($q))->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))
                 ->groupBy('subject_id')->pluck(\Illuminate\Support\Facades\DB::raw('SUM(total_marks)'), 'subject_id')->map(fn ($v) => (float) $v);
         }
         // Subjects graded without scores have no marks possible.
@@ -250,6 +250,12 @@ class ReportCardController extends Controller
         };
         $caHeadMax = $uniform($caMaxBySubject);
         $examHeadMax = $uniform($examMaxBySubject);
+        // On the set-up's scale (CA 40 + Exam 60) the exam column is out of the exam weight, whatever
+        // papers are set so far (a CBT of 20 with the theory paper to come showed "Exam (20)").
+        if ($config && (float) $config->ca_weight > 0 && (float) $config->exam_weight > 0
+            && abs((float) $config->ca_weight + (float) $config->exam_weight - 100) < 0.01) {
+            $examHeadMax = (float) $config->exam_weight;
+        }
         $midHeadMax = $isMid ? $uniform($midCaMax) : null;
         $withMax = fn ($v, $max, $headMax) => self::num($v);
 

@@ -242,7 +242,7 @@ class ResultController extends Controller
                 ->where('academic_year_id', $request->academic_year_id)
                 ->whereIn('subject_id', $subjectIds)
                 // Real exam papers only: not drafts, cancelled ones or practice quizzes.
-                ->whereNotIn('status', ['draft', 'cancelled'])
+                ->tap(fn ($q) => \App\Support\ExamScope::counted($q))
                 ->where(fn ($q) => $q->whereNull('type')->orWhereIn('type', ['exam', 'test']))
                 ->groupBy('subject_id')
                 ->pluck(DB::raw('SUM(total_marks)'), 'subject_id');
@@ -255,7 +255,7 @@ class ResultController extends Controller
                     ->where('exams.term_id', $request->term_id)
                     ->where('exams.academic_year_id', $request->academic_year_id)
                     ->whereIn('exam_submissions.student_id', $studentIds)
-                    ->whereNotIn('exams.status', ['draft', 'cancelled'])
+                    ->tap(fn ($q) => \App\Support\ExamScope::counted($q))
                     ->where(fn ($q) => $q->whereNull('exams.type')->orWhereIn('exams.type', ['exam', 'test']))
                     ->whereIn('exams.subject_id', $subjectIds)
                     ->select('exam_submissions.student_id', 'exams.subject_id', 'exams.id as exam_id', 'exam_submissions.score', 'exams.total_marks')
@@ -268,7 +268,7 @@ class ResultController extends Controller
                         ->where('exams.term_id', $request->term_id)
                         ->where('exams.academic_year_id', $request->academic_year_id)
                         ->whereIn('results.student_id', $studentIds)
-                        ->whereNotIn('exams.status', ['draft', 'cancelled'])
+                        ->tap(fn ($q) => \App\Support\ExamScope::counted($q))
                         ->where(fn ($q) => $q->whereNull('exams.type')->orWhereIn('exams.type', ['exam', 'test']))
                         ->whereIn('exams.subject_id', $subjectIds)
                         ->select('results.student_id', 'exams.subject_id', 'exams.id as exam_id', 'results.score', 'exams.total_marks')
@@ -391,14 +391,17 @@ class ResultController extends Controller
                         if (! $caRow && ! $examRow) {
                             continue;
                         }
-                        // Marks that follow the set-up (e.g. 1st CA 20 + 2nd CA 20 + Exam 60 = 100): the
-                        // total is simply the marks scored, not a percentage of what has been entered so far.
+                        // Marks on the set-up's scale (1st CA 20 + 2nd CA 20 + Exam 60 = 100): the total is the
+                        // marks scored, with anything not yet entered counting 0 — a CBT of 16/20 with the theory
+                        // paper still to come is 16, not 80%. A part set out of more than its weight (an exam
+                        // out of 100 on a 60 weight) is scaled down to that weight.
                         $examMaxSet = (float) ($examMaxBySubject[$subject->id] ?? 0);
-                        $followsSetup = $resultType !== 'mid_term' && abs(($caWeight + $examWeight) - 100) < 0.01
-                            && $caMax > 0 && abs($caMax - $caWeight) < 0.01
-                            && ($examMaxSet <= 0 || abs($examMaxSet - $examWeight) < 0.01);
-                        if ($followsSetup) {
-                            $subjectTotal = round(min(100, $caTotal + $examScore), 2);
+                        $onScale = $resultType !== 'mid_term' && $caWeight > 0 && $examWeight > 0 && abs(($caWeight + $examWeight) - 100) < 0.01;
+                        $caPart = $caMax > $caWeight + 0.01 ? $caTotal / $caMax * $caWeight : $caTotal;
+                        $examPart = $examMaxSet > $examWeight + 0.01 ? $examScore / $examMaxSet * $examWeight : $examScore;
+                        if ($onScale) {
+                            $examScore = round($examPart, 2);
+                            $subjectTotal = round(min(100, $caPart + $examPart), 2);
                         } elseif ($caPct === null && $examPct === null) {
                             $subjectTotal = 0.0;
                         } elseif ($caPct === null || $caWeight <= 0) {

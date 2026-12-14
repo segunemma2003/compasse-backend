@@ -150,6 +150,7 @@ class CBTController extends Controller
             // A short grace period so answers already in flight when the clock hits zero still count.
             if ($attempt->getTimeRemainingSeconds() < -30) {
                 $attempt->update(['status' => 'time_expired', 'completed_at' => now()]);
+                $this->scoreExpired($attempt);
                 return response()->json(['error' => 'Time has expired'], 400);
             }
 
@@ -233,9 +234,10 @@ class CBTController extends Controller
             DB::beginTransaction();
 
             // Calculate total score
-            $totalScore = $attempt->answers()->sum('marks_obtained');
-            $totalMarks = $attempt->exam->total_marks;
-            $percentage = $totalMarks > 0 ? round(($totalScore / $totalMarks) * 100, 2) : 0;
+            // Raw marks scaled to the exam's total (questions adding up to 21 or 40 on a paper out of 20).
+            $raw = (float) $attempt->answers()->sum('marks_obtained');
+            $totalMarks = (float) $attempt->exam->total_marks;
+            ['score' => $totalScore, 'percentage' => $percentage] = \App\Support\CbtScore::forExam($attempt->exam, $raw);
 
             // Update attempt
             $attempt->update([
@@ -436,6 +438,7 @@ class CBTController extends Controller
 
         if ($attempt->hasTimeExpired()) {
             $attempt->update(['status' => 'time_expired', 'completed_at' => now()]);
+            $this->scoreExpired($attempt);
             return response()->json(['error' => 'Time has expired'], 400);
         }
 
@@ -511,6 +514,26 @@ class CBTController extends Controller
     /**
      * Get exam questions for CBT
      */
+    /**
+     * The clock ran out before the student pressed submit: score what they answered so the
+     * result and the CBT report have a mark (submit can still finish it within the grace period).
+     */
+    protected function scoreExpired(ExamAttempt $attempt): void
+    {
+        try {
+            $attempt->loadMissing('exam');
+            $raw = (float) $attempt->answers()->sum('marks_obtained');
+            ['score' => $score, 'percentage' => $pct] = \App\Support\CbtScore::forExam($attempt->exam, $raw);
+            $attempt->update(['total_score' => $score, 'percentage' => $pct, 'time_taken_minutes' => $attempt->getDurationInMinutes()]);
+            ExamScoreSync::write(
+                examId: (int) $attempt->exam_id, studentId: (int) $attempt->student_id, subjectId: (int) $attempt->exam->subject_id,
+                score: (float) $score, totalMarks: (float) $attempt->exam->total_marks, grade: $this->calculateGrade($pct),
+            );
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
     protected function getExamQuestions(Exam $exam)
     {
         return $exam->questions()

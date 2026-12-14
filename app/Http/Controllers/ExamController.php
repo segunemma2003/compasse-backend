@@ -603,14 +603,20 @@ class ExamController extends Controller
             }
 
             // Recalculate total score from all answers
-            $newTotal    = Answer::where('exam_attempt_id', $attempt->id)->sum('marks_obtained');
-            $totalMarks  = $exam->total_marks ?: 1;
-            $newPct      = round(($newTotal / $totalMarks) * 100, 2);
+            $raw = (float) Answer::where('exam_attempt_id', $attempt->id)->sum('marks_obtained');
+            ['score' => $newTotal, 'percentage' => $newPct] = \App\Support\CbtScore::forExam($exam, $raw);
 
             $attempt->update([
                 'total_score' => $newTotal,
                 'percentage'  => $newPct,
             ]);
+            // Marked essays count on the result too (the result used to keep the score before marking).
+            if (in_array($attempt->status, ['completed', 'submitted', 'graded'], true)) {
+                \App\Support\ExamScoreSync::write(
+                    examId: (int) $exam->id, studentId: (int) $attempt->student_id, subjectId: (int) $exam->subject_id,
+                    score: (float) $newTotal, totalMarks: (float) $exam->total_marks,
+                );
+            }
 
             DB::commit();
 
