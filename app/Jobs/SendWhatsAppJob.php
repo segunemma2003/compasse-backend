@@ -33,23 +33,35 @@ class SendWhatsAppJob implements ShouldQueue
     ) {}
 
     /** @return array{token: ?string, phone_id: ?string, template: ?string, lang: string} */
+    /**
+     * WhatsApp is Compasse's account for every school, set by the super admin (Platform settings),
+     * like SMS — schools do not enter WhatsApp credentials.
+     */
     public static function settings(): array
     {
-        // Compasse's WhatsApp account when the super admin has switched messaging on for the school.
-        if (\App\Support\SchoolMessaging::managed()) {
-            $p = fn ($k) => \App\Support\PlatformSettings::get($k);
+        $p = fn ($k) => ($x = trim((string) \App\Support\PlatformSettings::get($k))) === '' ? null : $x;
 
-            return ['token' => $p('whatsapp_token'), 'phone_id' => $p('whatsapp_phone_number_id'),
-                'template' => $p('whatsapp_template'), 'lang' => $p('whatsapp_template_lang') ?? 'en'];
+        return ['token' => $p('whatsapp_token'), 'phone_id' => $p('whatsapp_phone_number_id'),
+            'template' => $p('whatsapp_template'), 'lang' => $p('whatsapp_template_lang') ?? 'en'];
+    }
+
+    /** Send one message; null when Meta accepted it, otherwise Meta's reason. */
+    public static function sendNow(array $s, string $to, string $message): ?array
+    {
+        $payload = $s['template']
+            ? ['messaging_product' => 'whatsapp', 'to' => SendSMSJob::normaliseNumber($to), 'type' => 'template', 'template' => [
+                'name' => $s['template'], 'language' => ['code' => $s['lang']],
+                'components' => [['type' => 'body', 'parameters' => [['type' => 'text', 'text' => $message]]]],
+            ]]
+            : ['messaging_product' => 'whatsapp', 'to' => SendSMSJob::normaliseNumber($to), 'type' => 'text', 'text' => ['body' => $message]];
+        $response = Http::withToken($s['token'])->acceptJson()->timeout(20)
+            ->post('https://graph.facebook.com/v21.0/' . rawurlencode($s['phone_id']) . '/messages', $payload);
+        if ($response->successful()) {
+            return null;
         }
 
-        $rows = Schema::hasTable('settings')
-            ? DB::table('settings')->whereIn('key', ['whatsapp_token', 'whatsapp_phone_number_id', 'whatsapp_template', 'whatsapp_template_lang'])->pluck('value', 'key')
-            : collect();
-        $v = fn ($k) => ($x = trim((string) ($rows[$k] ?? ''))) === '' ? null : $x;
-
-        return ['token' => $v('whatsapp_token'), 'phone_id' => $v('whatsapp_phone_number_id'),
-            'template' => $v('whatsapp_template'), 'lang' => $v('whatsapp_template_lang') ?? 'en'];
+        return ['status' => $response->status(), 'retry' => ! $response->clientError() || $response->status() === 429,
+            'message' => 'WhatsApp: ' . $response->status() . ' ' . mb_substr((string) ($response->json('error.message') ?? $response->body()), 0, 300)];
     }
 
     public static function isConfigured(): bool
@@ -63,30 +75,19 @@ class SendWhatsAppJob implements ShouldQueue
     {
         $s = self::settings();
         if (! $s['token'] || ! $s['phone_id']) {
-            $this->failNow(new \RuntimeException('WhatsApp is not set up (Settings → Integrations → WhatsApp).'));
+            $this->failNow(new \RuntimeException('WhatsApp is not set up (Super admin → Platform settings → WhatsApp).'));
 
             return;
         }
-        $to = SendSMSJob::normaliseNumber($this->to);
-        $payload = $s['template']
-            ? ['messaging_product' => 'whatsapp', 'to' => $to, 'type' => 'template', 'template' => [
-                'name' => $s['template'], 'language' => ['code' => $s['lang']],
-                'components' => [['type' => 'body', 'parameters' => [['type' => 'text', 'text' => $this->message]]]],
-            ]]
-            : ['messaging_product' => 'whatsapp', 'to' => $to, 'type' => 'text', 'text' => ['body' => $this->message]];
-
-        $response = Http::withToken($s['token'])->acceptJson()->timeout(20)
-            ->post('https://graph.facebook.com/v21.0/' . rawurlencode($s['phone_id']) . '/messages', $payload);
-
-        if (! $response->successful()) {
-            $err = 'WhatsApp: ' . $response->status() . ' ' . mb_substr((string) ($response->json('error.message') ?? $response->body()), 0, 300);
+        $err = self::sendNow($s, $this->to, $this->message);
+        if ($err) {
             // 4xx (bad token, unknown template, number not on WhatsApp) will not fix itself.
-            if ($response->clientError() && $response->status() !== 429) {
-                $this->failNow(new \RuntimeException($err));
+            if (! $err['retry']) {
+                $this->failNow(new \RuntimeException($err['message']));
 
                 return;
             }
-            throw new \RuntimeException($err);
+            throw new \RuntimeException($err['message']);
         }
         SendSMSJob::record('whatsapp', $this->to, $this->message, null, 'whatsapp', 'sent');
     }

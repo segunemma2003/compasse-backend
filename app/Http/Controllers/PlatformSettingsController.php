@@ -90,4 +90,25 @@ class PlatformSettingsController extends Controller
 
         return response()->json(['message' => "Test SMS sent to {$v['to']} via {$s->smsProvider}."]);
     }
+
+    /** POST /admin/platform-settings/test-whatsapp {to} — sends now and shows Meta's answer. */
+    public function testWhatsapp(Request $request): JsonResponse
+    {
+        $v = $request->validate(['to' => 'required|string|max:20']);
+        PlatformSettings::flush();
+        $s = \App\Jobs\SendWhatsAppJob::settings();
+        if (! $s['token'] || ! $s['phone_id']) {
+            return response()->json(['error' => 'Enter the WhatsApp access token and phone number ID, then save, before sending a test.'], 422);
+        }
+        try {
+            $err = \App\Jobs\SendWhatsAppJob::sendNow($s, $v['to'], 'Test message from Compasse — WhatsApp messaging is working.');
+        } catch (\Throwable $e) {
+            return response()->json(['error' => 'Could not reach WhatsApp: ' . $e->getMessage()], 422);
+        }
+        if ($err) {
+            return response()->json(['error' => $err['message']], 422);
+        }
+
+        return response()->json(['message' => "Test WhatsApp sent to {$v['to']}" . ($s['template'] ? " (template {$s['template']})." : '. Without a template, WhatsApp only delivers to numbers that messaged you in the last 24 hours.')]);
+    }
 }

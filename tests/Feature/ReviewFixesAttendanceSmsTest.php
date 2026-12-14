@@ -27,6 +27,8 @@ class ReviewFixesAttendanceSmsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Platform settings are kept in memory: start each test from the database.
+        \App\Support\PlatformSettings::flush();
         foreach ([
             'users' => fn ($t) => [$t->id(), $t->string('name'), $t->string('email'), $t->string('password'), $t->string('role'), $t->string('phone')->nullable(), $t->string('status')->nullable(), $t->string('attendance_shift', 40)->nullable(), $t->string('clock_pin_hash', 64)->nullable(), $t->text('clock_pin')->nullable(), $t->timestamps(), $t->softDeletes()],
             'schools' => fn ($t) => [$t->id(), $t->string('name'), $t->timestamps()],
@@ -116,10 +118,12 @@ class ReviewFixesAttendanceSmsTest extends TestCase
     public function test_childs_clock_in_goes_to_both_parents_or_the_main_contact_by_sms_and_whatsapp(): void
     {
         Queue::fake();
-        $this->setting('sms_provider', 'smslive247');
-        $this->setting('sms_api_key', 'key');
-        $this->setting('whatsapp_token', 'tok');
-        $this->setting('whatsapp_phone_number_id', '123');
+        // SMS and WhatsApp are Compasse's accounts, set by the super admin.
+        \App\Support\PlatformSettings::set('sms_provider', 'smslive247');
+        \App\Support\PlatformSettings::set('sms_api_key', 'key');
+        // WhatsApp is Compasse's account, set by the super admin.
+        \App\Support\PlatformSettings::set('whatsapp_token', 'tok');
+        \App\Support\PlatformSettings::set('whatsapp_phone_number_id', '123');
         $student = \App\Models\Student::find(7);
 
         ClockNotify::sendStudent($student, 'clock_in', '07:45');
@@ -141,8 +145,8 @@ class ReviewFixesAttendanceSmsTest extends TestCase
 
     public function test_sms_refused_for_credit_is_logged_once_and_shown_to_the_test_button(): void
     {
-        $this->setting('sms_provider', 'smslive247');
-        $this->setting('sms_api_key', 'key');
+        \App\Support\PlatformSettings::set('sms_provider', 'smslive247');
+        \App\Support\PlatformSettings::set('sms_api_key', 'key');
         Http::fake(['api.smslive247.com/*' => Http::sequence()
             ->push(['code' => 500, 'message' => 'Insufficient credits to complete this request. Please top up your account.'], 500)
             ->push(['status' => 'ok'], 200)]);

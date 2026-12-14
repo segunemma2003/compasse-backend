@@ -253,10 +253,18 @@ class TenantController extends Controller
         }
 
         try {
+            $oldName = $tenant->name;
             $tenant->update($request->only(['name', 'domain', 'subdomain', 'status', 'settings']));
 
+            // The school's own name (report cards, messages, the portal) follows the super admin's
+            // rename — it used to change only here, in the tenant list.
+            $renamed = null;
+            if ($request->filled('name') && trim((string) $request->name) !== (string) $oldName) {
+                $renamed = $this->renameSchool($tenant, trim((string) $request->name));
+            }
+
             return response()->json([
-                'message' => 'Tenant updated successfully',
+                'message' => 'Tenant updated successfully' . ($renamed === false ? ' (the school\'s own name could not be changed — open the school to check)' : ''),
                 'tenant' => $tenant
             ]);
 
@@ -265,6 +273,28 @@ class TenantController extends Controller
                 'error' => 'Failed to update tenant',
                 'message' => $e->getMessage()
             ], 500);
+        }
+    }
+
+    /** Rename the school inside its own database and in the central schools list. */
+    private function renameSchool(Tenant $tenant, string $name): bool
+    {
+        try {
+            \App\Models\School::on('mysql')->where('tenant_id', $tenant->id)->update(['name' => $name]);
+            tenancy()->initialize($tenant);
+            DB::connection('tenant')->table('schools')->update(['name' => $name, 'updated_at' => now()]);
+            tenancy()->end();
+            // Short-lived caches catch up within a minute; the public landing page is cleared now.
+            if ($tenant->subdomain) {
+                \Illuminate\Support\Facades\Cache::forget("landing_page:{$tenant->subdomain}");
+            }
+
+            return true;
+        } catch (\Throwable $e) {
+            try { tenancy()->end(); } catch (\Throwable $ignored) {}
+            report($e);
+
+            return false;
         }
     }
 
