@@ -68,8 +68,10 @@ class FileUploadController extends Controller
      */
     public function uploadFile(Request $request): JsonResponse
     {
+        // Videos (class stories, a child's portfolio) up to 30 MB — phone clips are rarely under 10 MB; everything else 10 MB.
+        $isVideo = str_starts_with((string) $request->file('file')?->getMimeType(), 'video/');
         $validator = Validator::make($request->all(), [
-            'file' => 'required|file|max:10240', // 10MB max
+            'file' => 'required|file|max:' . ($isVideo ? 30720 : 10240),
             'path' => 'nullable|string',
             'entity_type' => 'nullable|string',
             'entity_id' => 'nullable|integer',

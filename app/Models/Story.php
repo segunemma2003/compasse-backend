@@ -14,6 +14,7 @@ class Story extends Model
 
     protected $fillable = [
         'visible_to_sections',
+        'visible_to_students',
         'school_id',
         'user_id',
         'title',
@@ -40,6 +41,7 @@ class Story extends Model
         'media' => 'array',
         'visible_to_classes' => 'array',
         'visible_to_sections' => 'array',
+        'visible_to_students' => 'array',
         'tags' => 'array',
         'is_pinned' => 'boolean',
         'is_active' => 'boolean',

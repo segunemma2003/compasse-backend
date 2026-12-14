@@ -99,6 +99,49 @@ class StoryFeedController extends Controller
         });
     }
 
+    private function hasStudentStories(): bool
+    {
+        return \Illuminate\Support\Facades\Schema::hasColumn('stories', 'visible_to_students');
+    }
+
+    /**
+     * Pupils whose portfolio moments this user sees (null = all): a pupil their own, parents their
+     * children, teachers the pupils they teach, leadership every pupil.
+     */
+    private function viewerStudentIds(User $u): ?array
+    {
+        if ($this->isLeadership($u)) {
+            return null;
+        }
+        $roles = $this->roles($u);
+        if (in_array('student', $roles, true)) {
+            return array_filter([(int) (Student::where('user_id', $u->id)->value('id') ?? 0)]);
+        }
+        if (array_intersect($roles, ['guardian', 'parent'])) {
+            return DB::table('guardians')->join('guardian_students', 'guardian_students.guardian_id', '=', 'guardians.id')
+                ->where('guardians.user_id', $u->id)->pluck('guardian_students.student_id')->map(fn ($id) => (int) $id)->unique()->values()->all();
+        }
+        $ids = $this->accessibleStudentIds($u);
+
+        return $ids === null ? null : array_map('intval', $ids);
+    }
+
+    /** Portfolio moments this user may see. */
+    private function limitToStudents($query, ?array $studentIds, User $u)
+    {
+        return $query->where(function ($w) use ($studentIds, $u) {
+            $w->where('user_id', $u->id);
+            if ($studentIds === null) {
+                $w->orWhereRaw('1 = 1');
+
+                return;
+            }
+            foreach ($studentIds as $sid) {
+                $w->orWhereJsonContains('visible_to_students', $sid);
+            }
+        });
+    }
+
     /** Classes this user may post a class story to (null = any). */
     private function postableClassIds(User $u): ?array
     {
@@ -141,8 +184,13 @@ class StoryFeedController extends Controller
         $school = $this->schoolVisibilities($u);
         $sections = $this->viewerSections($u);
 
-        return $query->where(function ($w) use ($classIds, $school, $sections) {
-            $w->whereIn('visibility', $school)->orWhere(function ($c) use ($classIds, $sections) {
+        $students = $this->hasStudentStories() ? $this->viewerStudentIds($u) : [];
+
+        return $query->where(function ($w) use ($classIds, $school, $sections, $students, $u) {
+            if ($this->hasStudentStories()) {
+                $w->orWhere(fn ($p) => $this->limitToStudents($p->where('visibility', 'student_specific'), $students, $u));
+            }
+            $w->orWhereIn('visibility', $school)->orWhere(function ($c) use ($classIds, $sections) {
                 $c->where('visibility', 'class_specific');
                 $this->limitToSections($c, $sections);
                 if ($classIds !== null) {
@@ -167,11 +215,21 @@ class StoryFeedController extends Controller
     public function feed(Request $request): JsonResponse
     {
         $u = $request->user();
-        $scope = $request->input('scope', 'school') === 'class' ? 'class' : 'school';
+        $scope = in_array($request->input('scope'), ['class', 'student'], true) ? $request->input('scope') : 'school';
+        if ($scope === 'student' && ! $this->hasStudentStories()) {
+            return response()->json(['stories' => [], 'classes' => [], 'can_post' => false]);
+        }
         $q = Story::with(['author:id,name,role,profile_picture', 'comments' => fn ($c) => $c->with('user:id,name')->latest()->limit(20)])
             ->active()->orderByDesc('is_pinned')->orderByDesc('created_at');
 
-        if ($scope === 'school') {
+        if ($scope === 'student') {
+            // A child's portfolio: personal moments posted for them.
+            $q->where('visibility', 'student_specific');
+            $this->limitToStudents($q, $this->viewerStudentIds($u), $u);
+            if ($request->filled('student_id')) {
+                $q->whereJsonContains('visible_to_students', (int) $request->student_id);
+            }
+        } elseif ($scope === 'school') {
             $q->whereIn('visibility', $this->schoolVisibilities($u));
         } else {
             $q->where('visibility', 'class_specific');
@@ -218,7 +276,14 @@ class StoryFeedController extends Controller
         $leader = $this->isLeadership($u);
         $classNames = DB::table('classes')->pluck('name', 'id');
         $armNames = \Illuminate\Support\Facades\Schema::hasTable('arms') ? DB::table('arms')->pluck('name', 'id') : collect();
-        $label = function (Story $s) use ($classNames, $armNames) {
+        $studentNames = $scope === 'student'
+            ? Student::whereIn('id', collect($page->items())->flatMap(fn ($st) => (array) ($st->visible_to_students ?? []))->unique()->all())
+                ->get(['id', 'first_name', 'last_name'])->mapWithKeys(fn ($st) => [$st->id => trim("{$st->first_name} {$st->last_name}")])
+            : collect();
+        $label = function (Story $s) use ($classNames, $armNames, $studentNames) {
+            if ($s->visibility === 'student_specific') {
+                return collect($s->visible_to_students ?? [])->map(fn ($id) => $studentNames[(int) $id] ?? null)->filter()->values();
+            }
             if (! empty($s->visible_to_sections)) {
                 return collect($s->visible_to_sections)->map(function ($sec) use ($classNames, $armNames) {
                     [$c, $a] = array_pad(explode(':', (string) $sec), 2, 0);
@@ -256,7 +321,8 @@ class StoryFeedController extends Controller
                 ]),
             ]),
             'has_more' => $page->hasMorePages(),
-            'can_post' => $scope === 'school' ? $this->isLeadership($u) : $postable === null || $postable !== [],
+            'can_post' => $scope === 'school' ? $this->isLeadership($u)
+                : ($scope === 'student' ? ! array_intersect($this->roles($u), ['student', 'guardian', 'parent']) && ($postable === null || $postable !== []) : $postable === null || $postable !== []),
             'classes' => DB::table('classes')
                 ->when($scope === 'class' && $viewable !== null, fn ($c) => $c->whereIn('id', $viewable ?: [0]))
                 ->orderBy('name')->get(['id', 'name']),
@@ -276,7 +342,9 @@ class StoryFeedController extends Controller
     {
         $u = $request->user();
         $data = $request->validate([
-            'scope' => 'required|in:school,class',
+            'scope' => 'required|in:school,class,student',
+            'student_ids' => 'required_if:scope,student|array|max:60',
+            'student_ids.*' => 'integer|exists:students,id',
             'class_ids' => 'required_if:scope,class|array',
             'class_ids.*' => 'integer|exists:classes,id',
             // Some arms only: ["classId:armId", …] (each class must be one of class_ids). Empty = whole classes.
@@ -292,7 +360,16 @@ class StoryFeedController extends Controller
             return response()->json(['message' => 'Write something or add a photo.'], 422);
         }
 
-        if ($data['scope'] === 'school') {
+        if ($data['scope'] === 'student') {
+            if (! $this->hasStudentStories()) {
+                return response()->json(['message' => 'Student portfolios are not set up yet.'], 422);
+            }
+            $mine = $this->accessibleStudentIds($u);
+            $ids = array_map('intval', $data['student_ids']);
+            if ($mine !== null && array_diff($ids, array_map('intval', $mine))) {
+                return response()->json(['message' => 'You can only post moments for pupils you teach.'], 403);
+            }
+        } elseif ($data['scope'] === 'school') {
             if (! $this->isLeadership($u)) {
                 return response()->json(['message' => 'Only school leadership can post to the School Story.'], 403);
             }
@@ -318,14 +395,15 @@ class StoryFeedController extends Controller
             }
         }
 
-        $story = Story::create(($this->hasSections() ? ['visible_to_sections' => $sections] : []) + [
+        $story = Story::create(($this->hasSections() ? ['visible_to_sections' => $sections] : [])
+            + ($data['scope'] === 'student' ? ['visible_to_students' => array_values(array_unique(array_map('intval', $data['student_ids'])))] : []) + [
             'school_id' => $this->getSchoolIdFromTenant($request),
             'user_id' => $u->id,
             'title' => $data['title'] ?? null,
             'content' => $data['content'] ?? null,
             'type' => ! empty($data['media']) ? 'photo' : 'text',
             'media' => $data['media'] ?? [],
-            'visibility' => $data['scope'] === 'school' ? ($data['audience'] ?? 'public') : 'class_specific',
+            'visibility' => $data['scope'] === 'school' ? ($data['audience'] ?? 'public') : ($data['scope'] === 'student' ? 'student_specific' : 'class_specific'),
             'visible_to_classes' => $data['scope'] === 'class' ? array_values(array_map('intval', $data['class_ids'])) : null,
             'is_active' => true,
             'allow_comments' => true,
@@ -385,7 +463,11 @@ class StoryFeedController extends Controller
     private function notifyParents(Story $story, User $author): void
     {
         try {
-            $guardianUserIds = $story->visibility === 'class_specific'
+            $guardianUserIds = $story->visibility === 'student_specific'
+                ? DB::table('guardians')->join('guardian_students', 'guardian_students.guardian_id', '=', 'guardians.id')
+                    ->whereIn('guardian_students.student_id', $story->visible_to_students ?? [])->whereNotNull('guardians.user_id')
+                    ->distinct()->pluck('guardians.user_id')
+                : ($story->visibility === 'class_specific'
                 ? DB::table('guardians')->join('guardian_students', 'guardian_students.guardian_id', '=', 'guardians.id')
                     ->join('students', 'students.id', '=', 'guardian_students.student_id')
                     ->whereIn('students.class_id', $story->visible_to_classes ?? [])->whereNotNull('guardians.user_id')
@@ -398,8 +480,12 @@ class StoryFeedController extends Controller
                     }))
                     ->distinct()->pluck('guardians.user_id')
                 : (in_array($story->visibility, ['public', 'parents', 'guardians'], true)
-                    ? DB::table('guardians')->whereNotNull('user_id')->pluck('user_id') : collect());
-            $title = $story->visibility === 'class_specific' ? 'New class story' : 'New school story';
+                    ? DB::table('guardians')->whereNotNull('user_id')->pluck('user_id') : collect()));
+            $title = match ($story->visibility) {
+                'student_specific' => 'A new moment for ' . (Student::whereIn('id', $story->visible_to_students ?? [])->get(['first_name'])->pluck('first_name')->implode(', ') ?: 'your child'),
+                'class_specific' => 'New class story',
+                default => 'New school story',
+            };
             $message = $author->name . ': ' . mb_substr(trim($story->title ?: (string) $story->content) ?: 'shared photos', 0, 160);
             $now = now();
             foreach ($guardianUserIds->unique()->chunk(500) as $chunk) {
@@ -428,7 +514,7 @@ class StoryFeedController extends Controller
             $sub = tenant()?->subdomain;
         } catch (\Throwable) {
         }
-        $link = $sub ? 'https://' . $sub . '.' . config('app.root_domain', 'compasse.net') . '/school/stories?tab=' . ($story->visibility === 'class_specific' ? 'class' : 'school') : '';
+        $link = $sub ? 'https://' . $sub . '.' . config('app.root_domain', 'compasse.net') . '/school/stories?tab=' . ($story->visibility === 'student_specific' ? 'portfolio' : ($story->visibility === 'class_specific' ? 'class' : 'school')) : '';
         $classes = $story->visibility === 'class_specific'
             ? DB::table('classes')->whereIn('id', $story->visible_to_classes ?? [])->pluck('name')->implode(', ') : '';
         $school = \App\Models\School::first();

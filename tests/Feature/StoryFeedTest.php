@@ -92,4 +92,23 @@ class StoryFeedTest extends TestCase
         $this->assertTrue($c->like($this->req(2, 'POST'), $story)->getData(true)['liked']);
         $this->assertFalse($c->like($this->req(2, 'POST'), $story)->getData(true)['liked']);
     }
+
+    public function test_a_personal_moment_goes_only_to_that_childs_family(): void
+    {
+        Schema::table('stories', fn ($t) => $t->json('visible_to_students')->nullable());
+        $c = new StoryFeedController();
+        $res = $c->post($this->req(1, 'POST', ['scope' => 'student', 'student_ids' => [1], 'content' => 'Ada read her first book aloud!', 'media' => ['https://example.com/v.mp4']]));
+        $this->assertSame(201, $res->getStatusCode(), $res->getContent());
+        $this->assertSame(1, DB::table('notifications')->where('user_id', 2)->where('title', 'A new moment for Ada')->count(), "Ada's parent is told");
+        $this->assertSame(0, DB::table('notifications')->where('user_id', 3)->count());
+
+        $this->assertCount(1, $c->feed($this->req(2, 'GET', ['scope' => 'student']))->getData(true)['stories'], "in Ada's portfolio");
+        $this->assertSame(['Ada O'], $c->feed($this->req(2, 'GET', ['scope' => 'student']))->getData(true)['stories'][0]['classes']);
+        $this->assertCount(0, $c->feed($this->req(3, 'GET', ['scope' => 'student']))->getData(true)['stories'], 'another family does not see it');
+        $this->assertCount(0, $c->feed($this->req(2, 'GET', ['scope' => 'class']))->getData(true)['stories'], 'not in the class story');
+        $this->assertCount(1, $c->feed($this->req(4, 'GET', ['scope' => 'student', 'student_id' => 1]))->getData(true)['stories'], 'leadership sees it');
+
+        // Only pupils the teacher teaches.
+        $this->assertSame(403, $c->post($this->req(1, 'POST', ['scope' => 'student', 'student_ids' => [2], 'content' => 'x']))->getStatusCode());
+    }
 }
