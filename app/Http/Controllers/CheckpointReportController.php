@@ -847,7 +847,21 @@ class CheckpointReportController extends Controller
             return response()->json(['error' => 'Not published', 'message' => 'The school has not published this progress report yet.'], 403);
         }
 
-        if ($request->filled('config_id')) {
+        // The set-up the child's ratings were entered under: the admin's page or the parent's dashboard
+        // may ask for another set-up (the section's, the class's result set-up), whose learning areas
+        // have none of these ratings, so the report came out blank there while the teacher saw them.
+        $gradedConfigId = DB::table('student_indicator_grades as g')
+            ->join('result_indicators as i', 'i.id', '=', 'g.result_indicator_id')
+            ->join('result_strands as s', 's.id', '=', 'i.result_strand_id')
+            ->join('result_domains as d', 'd.id', '=', 's.result_domain_id')
+            ->where('g.student_id', $studentId)->where('g.academic_year_id', $request->academic_year_id)
+            ->when($request->term_id, fn ($q) => $q->where('g.term_id', $request->term_id))
+            ->groupBy('d.result_configuration_id')->orderByRaw('COUNT(*) DESC')
+            ->value('d.result_configuration_id');
+        if ($gradedConfigId) {
+            $config = ResultConfiguration::with(['checkpoints' => fn ($q) => $q->orderBy('display_order')])
+                ->findOrFail($gradedConfigId);
+        } elseif ($request->filled('config_id')) {
             $config = ResultConfiguration::with(['checkpoints' => fn ($q) => $q->orderBy('display_order')])
                 ->findOrFail($request->config_id);
         } else {

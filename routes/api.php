@@ -1520,9 +1520,10 @@ Route::prefix('v1')->group(function () {
             // Events write — moved to universal event_management group (teachers can create)
         });
 
-        // Transcript and letter of recommendation for any student (school leadership and staff who teach them).
-        Route::middleware(['role:school_admin,principal,vice_principal,admin,teacher,class_teacher,year_tutor,hod', 'module:student_management'])->group(function () {
+        // Transcript and letter of recommendation: the school's main admin only.
+        Route::middleware(['role:school_admin', 'module:student_management'])->group(function () {
             Route::get('students/{id}/transcript', [\App\Http\Controllers\StudentDocumentController::class, 'transcript'])->whereNumber('id');
+            Route::get('students/{id}/transcript/sessions', [\App\Http\Controllers\StudentDocumentController::class, 'transcriptSessions'])->whereNumber('id');
             Route::get('students/{id}/recommendation-letter/template', [\App\Http\Controllers\StudentDocumentController::class, 'recommendationTemplate'])->whereNumber('id');
             Route::post('students/{id}/recommendation-letter', [\App\Http\Controllers\StudentDocumentController::class, 'recommendation'])->whereNumber('id');
         });

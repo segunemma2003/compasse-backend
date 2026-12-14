@@ -32,7 +32,26 @@ class StudentDocumentController extends Controller
             return $s;
         }
 
-        return response(StudentDocuments::transcriptHtml($s, $request->boolean('published_only')), 200)->header('Content-Type', 'text/html; charset=utf-8');
+        $request->validate(['format' => 'nullable|in:detailed,summary', 'academic_year_ids' => 'nullable']);
+        $years = $request->input('academic_year_ids');
+        $years = is_array($years) ? $years : (filled($years) ? explode(',', (string) $years) : []);
+        $years = array_values(array_filter(array_map('intval', $years)));
+
+        return response(StudentDocuments::transcriptHtml($s, $request->boolean('published_only'), $years, (string) $request->input('format', 'detailed')), 200)
+            ->header('Content-Type', 'text/html; charset=utf-8');
+    }
+
+    /** GET /students/{id}/transcript/sessions — the sessions the student has end-of-term results in. */
+    public function transcriptSessions(Request $request, int $id): JsonResponse
+    {
+        $s = $this->student($request, $id);
+        if ($s instanceof JsonResponse) {
+            return $s;
+        }
+        $ids = \App\Models\StudentResult::where('student_id', $s->id)->where('result_type', 'end_term')->distinct()->pluck('academic_year_id');
+        $years = \Illuminate\Support\Facades\DB::table('academic_years')->whereIn('id', $ids)->orderByDesc('start_date')->orderByDesc('id')->get(['id', 'name']);
+
+        return response()->json(['data' => $years]);
     }
 
     /** GET /students/{id}/recommendation-letter/template — the default text with its placeholders. */

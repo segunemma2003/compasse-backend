@@ -49,6 +49,13 @@ class FeeController extends Controller
                 $query->where('fee_type', $request->fee_type);
             }
 
+            // The term or session chosen on the Finance page.
+            if ($request->filled('term_id')) {
+                $query->where('term_id', $request->term_id);
+            } elseif ($request->filled('academic_year_id')) {
+                $query->where('academic_year_id', $request->academic_year_id);
+            }
+
             if ($request->filled('search')) {
                 $s = $request->search;
                 $query->whereHas('student', fn ($q) => \App\Support\NameSearch::apply($q, $s, ['first_name', 'last_name', 'middle_name', 'admission_number']));
@@ -432,6 +439,7 @@ class FeeController extends Controller
             'fee_type' => 'nullable|string|max:100',
             'send_invoice' => 'nullable|boolean',
             'mapping' => 'nullable|string',
+            'term_id' => 'nullable|integer|exists:terms,id',
         ]);
         $rows = \App\Support\SpreadsheetRows::read($request->file('file')->getRealPath(), $request->file('file')->getClientOriginalExtension());
         // The school's own sheet: heading row found, columns matched (as confirmed in the preview).
@@ -547,6 +555,8 @@ class FeeController extends Controller
                 'due_date' => $due,
                 'description' => $noteCol !== null ? (trim((string) ($row[$noteCol] ?? '')) ?: null) : null,
                 'send_invoice' => $request->boolean('send_invoice'),
+                // The term (and its session) chosen for the upload; none = the current term.
+                'term_id' => $request->input('term_id') ?: null,
             ]);
             $sub->setUserResolver(fn () => $request->user());
             $res = $this->store($sub);
@@ -1120,13 +1130,37 @@ HTML;
             // Counted the same way as the admin dashboard, so the two always agree: cancelled
             // fees are not expected, only confirmed payments are collected, and outstanding is
             // what is still owed on the fees themselves.
-            $fig           = \App\Support\FinanceFigures::totals();
+            // For a term (the current one unless another is chosen), a whole session, or every term
+            // (scope=all). Every term together mixed First and Second term fees.
+            $scope = [];
+            $label = 'All terms';
+            if ($request->filled('term_id')) {
+                $scope = ['term_id' => (int) $request->term_id];
+            } elseif ($request->filled('academic_year_id')) {
+                $scope = ['academic_year_id' => (int) $request->academic_year_id];
+            } elseif ($request->input('scope') !== 'all') {
+                $cur = \Illuminate\Support\Facades\Schema::hasTable('terms') ? DB::table('terms')->where('is_current', true)->value('id') : null;
+                if ($cur) {
+                    $scope = ['term_id' => (int) $cur];
+                }
+            }
+            if (! empty($scope['term_id'])) {
+                $t = DB::table('terms')->leftJoin('academic_years', 'academic_years.id', '=', 'terms.academic_year_id')
+                    ->where('terms.id', $scope['term_id'])->first(['terms.name', 'academic_years.name as year']);
+                $label = trim(($t->name ?? 'Term') . ($t?->year ? ' · ' . $t->year : ''));
+            } elseif (! empty($scope['academic_year_id'])) {
+                $label = (DB::table('academic_years')->where('id', $scope['academic_year_id'])->value('name') ?? 'Session') . ' (whole session)';
+            }
+            $fig           = \App\Support\FinanceFigures::totals($scope);
             $total         = $fig['expected'];
             $collected     = $fig['collected'];
             $outstanding   = $fig['outstanding'];
             $rate          = $fig['collection_rate'];
 
-            $studentStats  = Fee::where('status', '!=', 'cancelled')->whereHas('student')->selectRaw('student_id, status, SUM(amount) as total, SUM(COALESCE(amount_paid,0)) as paid')
+            $studentStats  = Fee::where('status', '!=', 'cancelled')->whereHas('student')
+                ->when(! empty($scope['term_id']), fn ($q) => $q->where('term_id', $scope['term_id']))
+                ->when(empty($scope['term_id']) && ! empty($scope['academic_year_id']), fn ($q) => $q->where('academic_year_id', $scope['academic_year_id']))
+                ->selectRaw('student_id, status, SUM(amount) as total, SUM(COALESCE(amount_paid,0)) as paid')
                 ->groupBy('student_id', 'status')
                 ->get()
                 ->groupBy('student_id');
@@ -1154,6 +1188,8 @@ HTML;
                 'students_fully_paid'      => $fullyPaid,
                 'students_partially_paid'  => $partiallyPaid,
                 'students_unpaid'          => $unpaid,
+                'scope'                    => $scope ?: ['all' => true],
+                'scope_label'              => $label,
             ]);
         } catch (\Exception $e) {
             report($e);

@@ -63,7 +63,12 @@ class StudentDocuments
     }
 
     /** Every term's end-of-term result, by session. $publishedOnly: leave out results not yet published. */
-    public static function transcriptHtml(Student $s, bool $publishedOnly = false): string
+    /**
+     * @param  list<int>  $yearIds  the sessions to include (none = every session)
+     * @param  string  $format  detailed: each term's CA, exam, total and grade; summary: one table a session,
+     *                           each subject's total per term and its session average
+     */
+    public static function transcriptHtml(Student $s, bool $publishedOnly = false, array $yearIds = [], string $format = 'detailed'): string
     {
         $school = School::first();
         $s->loadMissing(['class', 'arm']);
@@ -71,6 +76,7 @@ class StudentDocuments
 
         $results = StudentResult::where('student_id', $s->id)->where('result_type', 'end_term')
             ->when($publishedOnly, fn ($q) => $q->where('status', 'published'))
+            ->when($yearIds, fn ($q) => $q->whereIn('academic_year_id', $yearIds))
             ->with(['subjectResults.subject', 'term', 'academicYear', 'class'])
             ->get()
             ->sortBy(fn ($r) => sprintf('%s|%s|%010d', $r->academicYear?->start_date ?? $r->academicYear?->name ?? '', $r->term?->start_date ?? '', $r->term_id))
@@ -81,6 +87,10 @@ class StudentDocuments
             $year = $yearResults->first()->academicYear?->name ?? 'Session';
             $body .= '<h3>' . e($year) . '</h3>';
             $averages = [];
+            if ($format === 'summary') {
+                $body .= self::sessionSummary($yearResults);
+                continue;
+            }
             foreach ($yearResults as $r) {
                 $rows = $r->subjectResults->sortBy(fn ($sr) => $sr->subject?->name)->map(function ($sr) {
                     $gradeOnly = (bool) ($sr->subject?->grade_only ?? false);
@@ -117,6 +127,44 @@ class StudentDocuments
             . '<script>window.addEventListener("load",()=>setTimeout(()=>window.print(),300))</script>';
 
         return SchoolColor::apply(Onboarding::page('Transcript — ' . $v['{name}'], $inner));
+    }
+
+    /** One session on one table: each subject's total per term and its average, then each term's average. */
+    private static function sessionSummary($yearResults): string
+    {
+        $terms = $yearResults->values();
+        $subjects = [];
+        foreach ($terms as $i => $r) {
+            foreach ($r->subjectResults as $sr) {
+                if ($sr->subject?->grade_only) {
+                    continue;
+                }
+                $name = $sr->subject?->name ?? 'Subject';
+                $subjects[$name][$i] = $sr->total_score;
+            }
+        }
+        if (! $subjects) {
+            return '';
+        }
+        ksort($subjects);
+        $head = '<tr><th>Subject</th>' . $terms->map(fn ($r) => '<th>' . e($r->term?->name ?? 'Term') . '</th>')->implode('') . '<th>Average</th></tr>';
+        $rows = '';
+        foreach ($subjects as $name => $byTerm) {
+            $vals = array_filter($byTerm, fn ($v) => $v !== null && $v !== '');
+            $rows .= '<tr><td>' . e($name) . '</td>';
+            foreach ($terms as $i => $r) {
+                $rows .= '<td class="n">' . (isset($byTerm[$i]) && $byTerm[$i] !== null ? e(self::num($byTerm[$i])) : '—') . '</td>';
+            }
+            $rows .= '<td class="n"><strong>' . ($vals ? e(self::num(array_sum($vals) / count($vals))) : '—') . '</strong></td></tr>';
+        }
+        $avgs = $terms->map(fn ($r) => $r->average_score !== null ? (float) $r->average_score : null);
+        $known = $avgs->filter(fn ($v) => $v !== null);
+        $rows .= '<tr><td><strong>Term average</strong></td>' . $avgs->map(fn ($v) => '<td class="n"><strong>' . ($v !== null ? e(self::num($v)) . '%' : '—') . '</strong></td>')->implode('')
+            . '<td class="n"><strong>' . ($known->count() ? e(self::num($known->avg())) . '%' : '—') . '</strong></td></tr>';
+        $classes = $terms->map(fn ($r) => $r->class?->name)->filter()->unique()->implode(', ');
+
+        return '<div class="term">' . ($classes ? '<div class="th">' . e($classes) . '</div>' : '')
+            . '<table class="marks"><thead>' . $head . '</thead><tbody>' . $rows . '</tbody></table></div>';
     }
 
     public static function recommendationHtml(Student $s, ?string $text = null, ?string $addressee = null): string

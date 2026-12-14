@@ -40,18 +40,32 @@ class FinanceFigures
         return [$start, $end];
     }
 
-    public static function totals(): array
+    /** The term or session asked for: ['term_id' => 3] or ['academic_year_id' => 1]; [] = every term. */
+    public static function scopeFees($q, array $scope)
+    {
+        return $q->when(! empty($scope['term_id']), fn ($q) => $q->where('fees.term_id', $scope['term_id']))
+            ->when(empty($scope['term_id']) && ! empty($scope['academic_year_id']), fn ($q) => $q->where('fees.academic_year_id', $scope['academic_year_id']));
+    }
+
+    /**
+     * @param  array{term_id?: int|null, academic_year_id?: int|null}  $scope  a term or session: the fees billed
+     *                                                                         for it and the payments made on them
+     */
+    public static function totals(array $scope = []): array
     {
         [$ts, $te] = self::termRange();
-        $expected = (float) self::fees()->sum('fees.amount');
-        $collected = (float) self::payments()->sum('payments.amount');
+        $scoped = ! empty($scope['term_id']) || ! empty($scope['academic_year_id']);
+        $expected = (float) self::scopeFees(self::fees(), $scope)->sum('fees.amount');
+        $collected = $scoped
+            ? (float) self::payments()->whereIn('payments.fee_id', self::scopeFees(self::fees(), $scope)->select('fees.id'))->sum('payments.amount')
+            : (float) self::payments()->sum('payments.amount');
 
         return [
             'expected'             => $expected,
             'collected'            => $collected,
             'collected_this_term'  => (float) self::payments()->whereBetween('payments.payment_date', [$ts, $te])->sum('payments.amount'),
             'collected_this_month' => (float) self::payments()->whereBetween('payments.payment_date', [now()->startOfMonth(), now()->endOfMonth()])->sum('payments.amount'),
-            'outstanding'          => (float) self::fees()->whereIn('fees.status', ['pending', 'partial', 'overdue'])->sum('fees.balance'),
+            'outstanding'          => (float) self::scopeFees(self::fees(), $scope)->whereIn('fees.status', ['pending', 'partial', 'overdue'])->sum('fees.balance'),
             'collection_rate'      => $expected > 0 ? round($collected / $expected * 100, 1) : 0,
         ];
     }

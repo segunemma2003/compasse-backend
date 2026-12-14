@@ -64,6 +64,25 @@ class StudentDocumentsTest extends TestCase
         $this->assertStringNotContainsString('Second Term', $published, 'only published results when asked');
     }
 
+    public function test_transcript_for_chosen_sessions_in_summary_format(): void
+    {
+        DB::table('academic_years')->insert(['id' => 2, 'name' => '2026/2027', 'start_date' => '2026-09-01']);
+        DB::table('terms')->insert(['id' => 3, 'academic_year_id' => 2, 'name' => 'First Term', 'start_date' => '2026-09-01']);
+        $rid = DB::table('student_results')->insertGetId(['student_id' => 5, 'class_id' => 1, 'term_id' => 3, 'academic_year_id' => 2, 'average_score' => 90]);
+        DB::table('subject_results')->insert(['student_result_id' => $rid, 'subject_id' => 1, 'total_score' => 90]);
+
+        $only = StudentDocuments::transcriptHtml(Student::find(5), false, [2]);
+        $this->assertStringContainsString('2026/2027', $only);
+        $this->assertStringNotContainsString('2025/2026', $only, 'only the chosen session');
+
+        // Summary: one table a session, each subject's total per term and its average.
+        $sum = StudentDocuments::transcriptHtml(Student::find(5), false, [1], 'summary');
+        $this->assertStringContainsString('<th>First Term</th><th>Second Term</th><th>Average</th>', $sum);
+        $this->assertMatchesRegularExpression('#<td>Mathematics</td><td class="n">70</td><td class="n">80</td><td class="n"><strong>75</strong>#', $sum);
+        $this->assertStringContainsString('Term average', $sum);
+        $this->assertStringNotContainsString('<th>CA</th>', $sum);
+    }
+
     public function test_recommendation_letter_fills_in_the_student(): void
     {
         $html = StudentDocuments::recommendationHtml(Student::find(5), null, "The Admissions Officer\nXYZ College");
