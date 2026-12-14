@@ -36,6 +36,30 @@ class AlocQuestions
         return PlatformSettings::get('aloc_token') ?: Cache::get('aloc_access_token') ?: config('services.aloc.token');
     }
 
+    /**
+     * Ask ALOC whether the token works (one question). null = fine, otherwise ALOC's reason —
+     * a token copied before the account's email was confirmed is "not valid or deactivated".
+     */
+    public static function checkToken(?string $token = null): ?string
+    {
+        $token ??= self::token();
+        if (! $token) {
+            return 'No ALOC access token saved.';
+        }
+        try {
+            $res = Http::withHeaders(['AccessToken' => $token])->acceptJson()->timeout(12)->get(self::BASE . '/q', ['subject' => 'english']);
+        } catch (\Throwable $e) {
+            return 'Could not reach ALOC: ' . $e->getMessage();
+        }
+        $err = $res->json('error');
+        if ($err || (int) $res->json('status') >= 400 || ! $res->successful()) {
+            return 'ALOC refused the access token: ' . ($err ?: 'HTTP ' . $res->status())
+                . '. Log in at questions.aloc.com.ng, confirm your email if asked, and copy the access token again.';
+        }
+
+        return null;
+    }
+
     private static function subjectId(string $slug): int
     {
         [$name, $code, $cat] = self::SUBJECTS[$slug];

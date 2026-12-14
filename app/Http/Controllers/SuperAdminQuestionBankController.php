@@ -295,6 +295,8 @@ class SuperAdminQuestionBankController extends Controller
     {
         return response()->json([
             'has_token' => (bool) \App\Support\AlocQuestions::token(),
+            // Checked with ALOC each time the page opens, so a rejected token is seen before importing.
+            'token_error' => \App\Support\AlocQuestions::token() ? \App\Support\AlocQuestions::checkToken() : null,
             'subjects' => collect(\App\Support\AlocQuestions::SUBJECTS)->map(fn ($s, $slug) => ['slug' => $slug, 'name' => $s[0]])->values(),
             'types' => collect(\App\Support\AlocQuestions::TYPES)->map(fn ($t, $k) => ['key' => $k, 'label' => $t[1]])->values(),
         ]);
