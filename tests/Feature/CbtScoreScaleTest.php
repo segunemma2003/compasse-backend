@@ -25,7 +25,7 @@ class CbtScoreScaleTest extends TestCase
         Schema::create('questions', fn ($t) => [$t->id(), $t->unsignedBigInteger('exam_id'), $t->decimal('marks', 8, 2), $t->string('status')->nullable(), $t->timestamps()]);
         Schema::create('exam_attempts', fn ($t) => [$t->id(), $t->unsignedBigInteger('exam_id'), $t->unsignedBigInteger('student_id'), $t->string('status'),
             $t->decimal('total_score', 8, 2)->nullable(), $t->decimal('percentage', 8, 2)->nullable(), $t->timestamps()]);
-        Schema::create('answers', fn ($t) => [$t->id(), $t->unsignedBigInteger('exam_attempt_id'), $t->decimal('marks_obtained', 8, 2)->nullable(), $t->timestamps()]);
+        Schema::create('answers', fn ($t) => [$t->id(), $t->unsignedBigInteger('exam_attempt_id'), $t->unsignedBigInteger('question_id')->nullable(), $t->decimal('marks_obtained', 8, 2)->nullable(), $t->timestamps()]);
         Schema::create('exam_submissions', fn ($t) => [$t->id(), $t->unsignedBigInteger('exam_id'), $t->unsignedBigInteger('student_id'), $t->decimal('score', 8, 2)->default(0),
             $t->text('remarks')->nullable(), $t->unsignedBigInteger('recorded_by')->nullable(), $t->timestamps()]);
     }
@@ -78,5 +78,35 @@ class CbtScoreScaleTest extends TestCase
         sort($ids);
         $this->assertSame([$sat, $active], $ids);
         $this->assertNotContains($unsat, $ids);
+    }
+
+    public function test_a_question_set_to_2_marks_by_mistake_goes_back_to_1_and_the_scores_are_whole(): void
+    {
+        // 20 questions on a paper out of 20: 19 of 1 mark and one of 2 by mistake.
+        $exam = DB::table('exams')->insertGetId(['subject_id' => 1, 'total_marks' => 20]);
+        $qs = [];
+        foreach (range(1, 20) as $i) {
+            $qs[] = DB::table('questions')->insertGetId(['exam_id' => $exam, 'marks' => $i === 5 ? 2 : 1, 'status' => 'active']);
+        }
+        // 17 right, the 2-mark one among them: was 17 of 21 = 16.19/20.
+        $a = DB::table('exam_attempts')->insertGetId(['exam_id' => $exam, 'student_id' => 1, 'status' => 'completed', 'total_score' => 16.19, 'percentage' => 80.95]);
+        foreach ($qs as $n => $q) {
+            DB::table('answers')->insert(['exam_attempt_id' => $a, 'question_id' => $q, 'marks_obtained' => $n < 16 ? ($n === 4 ? 2 : 1) : 0]);
+        }
+        DB::table('exam_submissions')->insert(['exam_id' => $exam, 'student_id' => 1, 'score' => 16.19]);
+
+        // A paper weighted on purpose (half the questions 2 marks) is left alone.
+        $weighted = DB::table('exams')->insertGetId(['subject_id' => 2, 'total_marks' => 20]);
+        foreach (range(1, 20) as $i) {
+            DB::table('questions')->insert(['exam_id' => $weighted, 'marks' => $i <= 10 ? 2 : 1, 'status' => 'active']);
+        }
+
+        (require base_path('database/migrations/tenant/2026_12_14_100005_fix_stray_cbt_question_marks.php'))->up();
+
+        $this->assertEquals(20, DB::table('questions')->where('exam_id', $exam)->sum('marks'));
+        $this->assertEquals(16, DB::table('exam_attempts')->where('id', $a)->value('total_score'));
+        $this->assertEquals(80, DB::table('exam_attempts')->where('id', $a)->value('percentage'));
+        $this->assertEquals(16, DB::table('exam_submissions')->where('exam_id', $exam)->value('score'));
+        $this->assertEquals(30, DB::table('questions')->where('exam_id', $weighted)->sum('marks'));
     }
 }

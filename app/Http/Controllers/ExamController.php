@@ -402,7 +402,11 @@ class ExamController extends Controller
                 return response()->json(['error' => 'Validation failed', 'message' => "The pass mark ({$newPass}) cannot be more than the total mark ({$newTotal}).",
                     'messages' => ['passing_marks' => ['The pass mark cannot be more than the total mark.']]], 422);
             }
+            $wasTotal = (float) $exam->total_marks;
             $exam->update(array_filter($data, fn ($v) => $v !== null));
+            if ($exam->is_cbt && abs((float) $exam->total_marks - $wasTotal) > 0.005) {
+                \App\Support\CbtScore::rescoreExam($exam->fresh());
+            }
 
             // Clear cache
             $this->cacheService->invalidateExamCache($exam->id);
@@ -695,10 +699,18 @@ class ExamController extends Controller
             $request->merge(['options' => [['text' => 'True'], ['text' => 'False']]]);
         }
 
+        $wasMarks = (float) $question->marks;
+        $wasStatus = $question->status;
         $question->update($request->only([
             'question_text', 'question_type', 'difficulty_level', 'marks',
             'options', 'correct_answer', 'explanation', 'time_limit_seconds', 'status', 'media_url',
         ]));
+        // A mark changed after pupils sat the paper: re-mark the answers and the scores (a question
+        // left on 2 marks among 1-mark ones gave 16.19/20; correcting it gives 16/20).
+        if (abs((float) $question->marks - $wasMarks) > 0.005 || $question->status !== $wasStatus) {
+            \App\Support\CbtScore::remarkAnswers((int) $question->id, $wasMarks, (float) $question->marks);
+            \App\Support\CbtScore::rescoreExam($exam->fresh());
+        }
 
         $this->cacheService->invalidateExamCache($exam->id);
 
