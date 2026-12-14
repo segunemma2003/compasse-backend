@@ -145,8 +145,26 @@ class TermAttendanceSummaryController extends Controller
 
         $present = (int) ($rows['present'] ?? 0) + (int) ($rows['late'] ?? 0);
         $absent  = (int) ($rows['absent'] ?? 0);
+        $opened  = $present + $absent + (int) ($rows['excused'] ?? 0);
 
-        return ['opened' => $present + $absent + (int) ($rows['excused'] ?? 0), 'present' => $present, 'absent' => $absent];
+        // Clock-ins only record the children who came: a day the rest of the class clocked in (or had
+        // the register taken) and this child has no record is a school day they missed.
+        $classId = (int) DB::table('students')->where('id', $studentId)->value('class_id');
+        if ($classId && $opened > 0) {
+            $classDays = (int) DB::table('attendances')
+                ->join('students', 'students.id', '=', 'attendances.attendanceable_id')
+                ->where('attendances.attendanceable_type', Student::class)
+                ->where('students.class_id', $classId)
+                ->whereBetween('attendances.date', [$term->start_date->toDateString(), min($term->end_date->toDateString(), now()->toDateString())])
+                ->whereIn('attendances.status', ['present', 'late'])
+                ->distinct()->count(DB::raw('DATE(attendances.date)'));
+            if ($classDays > $opened) {
+                $absent += $classDays - $opened;
+                $opened = $classDays;
+            }
+        }
+
+        return ['opened' => $opened, 'present' => $present, 'absent' => $absent];
     }
 
     /**

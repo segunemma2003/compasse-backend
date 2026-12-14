@@ -220,4 +220,25 @@ class ReviewFixesAttendanceSmsTest extends TestCase
         DB::table('term_attendance_summaries')->insert(['student_id' => 7, 'term_id' => 1, 'days_opened' => 68, 'days_present' => 64, 'days_absent' => 0]);
         $this->assertSame(['opened' => 68, 'present' => 64, 'absent' => 4], \App\Http\Controllers\TermAttendanceSummaryController::forReportCard(7, $term));
     }
+
+    public function test_days_the_class_clocked_in_without_the_child_count_as_absent(): void
+    {
+        Schema::dropIfExists('terms');
+        Schema::create('terms', fn ($t) => [$t->id(), $t->unsignedBigInteger('academic_year_id')->nullable(), $t->string('name')->nullable(), $t->date('start_date')->nullable(), $t->date('end_date')->nullable(), $t->integer('days_opened')->nullable(), $t->boolean('is_current')->default(false), $t->timestamps()]);
+        Schema::dropIfExists('term_attendance_summaries');
+        Schema::create('term_attendance_summaries', fn ($t) => [$t->id(), $t->unsignedBigInteger('school_id')->nullable(), $t->unsignedBigInteger('student_id'), $t->unsignedBigInteger('term_id'), $t->unsignedBigInteger('academic_year_id')->nullable(), $t->integer('days_opened')->default(0), $t->integer('days_present')->default(0), $t->integer('days_absent')->default(0), $t->unsignedBigInteger('recorded_by')->nullable(), $t->timestamps()]);
+        DB::table('terms')->insert(['id' => 1, 'name' => 'First', 'start_date' => '2026-09-01', 'end_date' => '2026-12-15']);
+        DB::table('students')->insert([['id' => 70, 'class_id' => 3], ['id' => 80, 'class_id' => 3], ['id' => 90, 'class_id' => 4]]);
+        $days = ['2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05', '2026-11-06'];
+        foreach ($days as $i => $d) {
+            DB::table('attendances')->insert(['attendanceable_type' => \App\Models\Student::class, 'attendanceable_id' => 80, 'date' => $d, 'status' => 'present']);
+            if ($i < 3) {
+                DB::table('attendances')->insert(['attendanceable_type' => \App\Models\Student::class, 'attendanceable_id' => 70, 'date' => $d, 'status' => 'present']);
+            }
+        }
+        // Another class's days are not this class's school days.
+        DB::table('attendances')->insert(['attendanceable_type' => \App\Models\Student::class, 'attendanceable_id' => 90, 'date' => '2026-11-09', 'status' => 'present']);
+
+        $this->assertSame(['opened' => 5, 'present' => 3, 'absent' => 2], \App\Http\Controllers\TermAttendanceSummaryController::forReportCard(70, \App\Models\Term::find(1)));
+    }
 }
