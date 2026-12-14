@@ -11,12 +11,13 @@ use Illuminate\Support\Facades\Schema;
  * Parents see and pay one "School Fees" line; the school's report shows every part billed, paid
  * and owing, and downloads as a spreadsheet.
  *
- * Settings key fee_splits = [{"item": "School Fees", "rest": "Tuition", "parts": [{"name": "PTA", "amount": 10000} | {"name": "…", "percent": 5}]}]
+ * Settings key fee_splits = [{"item": "School Fees", "rest": "Tuition", "class_ids": [3, 4], "parts": [{"name": "PTA", "amount": 10000} | {"name": "…", "percent": 5}]}]
+ * class_ids empty = every class; a rule for the pupil's class wins over one for every class.
  * A payment is shared across a fee's lines, and a line's share across its parts, in proportion to their amounts.
  */
 class FeeSplit
 {
-    /** @return array<int, array{item: string, rest: string, parts: array<int, array{name: string, amount: ?float, percent: ?float}>}> */
+    /** @return array<int, array{item: string, rest: string, class_ids: int[], parts: array<int, array{name: string, amount: ?float, percent: ?float}>}> */
     public static function rules(): array
     {
         $raw = json_decode((string) (DB::table('settings')->where('key', 'fee_splits')->value('value') ?? ''), true);
@@ -29,6 +30,7 @@ class FeeSplit
         return collect($rules)->map(fn ($r) => [
             'item' => trim((string) ($r['item'] ?? '')),
             'rest' => trim((string) ($r['rest'] ?? '')) ?: 'Tuition',
+            'class_ids' => collect((array) ($r['class_ids'] ?? []))->map(fn ($id) => (int) $id)->filter()->unique()->values()->all(),
             'parts' => collect((array) ($r['parts'] ?? []))->map(fn ($p) => [
                 'name' => trim((string) ($p['name'] ?? '')),
                 'amount' => isset($p['amount']) && $p['amount'] !== '' && $p['amount'] !== null ? max(0, (float) $p['amount']) : null,
@@ -45,24 +47,34 @@ class FeeSplit
         return $clean;
     }
 
-    /** The rule for a fee line ("School Fees Amt" matches "School Fees"), if any. */
-    private static function ruleFor(string $itemName, array $rules): ?array
+    /**
+     * The rule for a fee line ("School Fees Amt" matches "School Fees"), if any: one set for the
+     * pupil's class first, then one for every class.
+     */
+    private static function ruleFor(string $itemName, array $rules, ?int $classId = null): ?array
     {
         $n = mb_strtolower(trim($itemName));
+        $general = null;
         foreach ($rules as $r) {
             $k = mb_strtolower($r['item']);
-            if ($n === $k || str_starts_with($n, $k)) {
+            if ($n !== $k && ! str_starts_with($n, $k)) {
+                continue;
+            }
+            $classes = $r['class_ids'] ?? [];
+            if (! $classes) {
+                $general ??= $r;
+            } elseif ($classId && in_array($classId, $classes, true)) {
                 return $r;
             }
         }
 
-        return null;
+        return $general;
     }
 
     /** A line's amount in parts: [part name => amount]. */
-    public static function splitLine(string $itemName, float $amount, array $rules): array
+    public static function splitLine(string $itemName, float $amount, array $rules, ?int $classId = null): array
     {
-        $rule = self::ruleFor($itemName, $rules);
+        $rule = self::ruleFor($itemName, $rules, $classId);
         if (! $rule || $amount <= 0) {
             return [$itemName => $amount];
         }
@@ -100,7 +112,7 @@ class FeeSplit
             ->when($yearId, fn ($q) => $q->where('fees.academic_year_id', $yearId))
             ->when($classId, fn ($q) => $q->where('students.class_id', $classId))
             ->orderBy('classes.name')->orderBy('students.last_name')->orderBy('students.first_name')
-            ->get(['fees.id', 'fees.amount', 'fees.amount_paid', 'fees.fee_type', 'fees.description', 'fees.student_id',
+            ->get(['fees.id', 'fees.amount', 'fees.amount_paid', 'fees.fee_type', 'fees.description', 'fees.student_id', 'students.class_id',
                 'students.first_name', 'students.last_name', 'students.admission_number', 'classes.name as class_name']);
 
         $items = Schema::hasTable('fee_items') && $fees->isNotEmpty()
@@ -122,7 +134,7 @@ class FeeSplit
             $key = $f->student_id;
             $rows[$key] ??= ['student' => trim("{$f->first_name} {$f->last_name}"), 'admission_number' => $f->admission_number, 'class' => $f->class_name, 'billed' => [], 'paid' => []];
             foreach ($lines as $line) {
-                foreach (self::splitLine((string) $line->name, (float) $line->amount, $rules) as $part => $billed) {
+                foreach (self::splitLine((string) $line->name, (float) $line->amount, $rules, (int) $f->class_id ?: null) as $part => $billed) {
                     $parts[$part] = true;
                     $share = $lineSum > 0 ? $billed / $lineSum : 0;
                     $rows[$key]['billed'][$part] = round(($rows[$key]['billed'][$part] ?? 0) + $billed, 2);
@@ -146,7 +158,32 @@ class FeeSplit
         }
         unset($r);
 
-        return ['parts' => $parts, 'rows' => array_values($rows), 'totals' => $totals];
+        // Each item (Tuition, After-school, Uniform …): how many students were billed for it and
+        // how many have paid it in full, in part or not at all.
+        $items = [];
+        foreach ($parts as $p) {
+            $billedRows = array_filter($rows, fn ($r) => ($r['billed'][$p] ?? 0) > 0);
+            $full = count(array_filter($billedRows, fn ($r) => ($r['owing'][$p] ?? 0) <= 0.5));
+            $none = count(array_filter($billedRows, fn ($r) => ($r['paid'][$p] ?? 0) <= 0.5));
+            $items[] = ['item' => $p, 'billed' => $totals['billed'][$p] ?? 0, 'paid' => $totals['paid'][$p] ?? 0, 'owing' => $totals['owing'][$p] ?? 0,
+                'students' => count($billedRows), 'paid_in_full' => $full, 'part_paid' => count($billedRows) - $full - $none, 'not_paid' => $none];
+        }
+
+        return ['parts' => $parts, 'rows' => array_values($rows), 'totals' => $totals, 'items' => $items];
+    }
+
+    /** The set-up in words, for the top of the download: "School Fees (YEAR 7, YEAR 8): PTA ₦10,000; Lesson fees 5%; the rest Tuition". */
+    public static function describeRules(?array $rules = null): array
+    {
+        $rules ??= self::rules();
+        $classNames = DB::table('classes')->pluck('name', 'id');
+
+        return array_map(function ($r) use ($classNames) {
+            $who = $r['class_ids'] ? implode(', ', array_map(fn ($id) => (string) ($classNames[$id] ?? "class {$id}"), $r['class_ids'])) : 'All classes';
+            $parts = array_map(fn ($p) => $p['amount'] !== null ? "{$p['name']} " . number_format((float) $p['amount'], 2) : "{$p['name']} {$p['percent']}%", $r['parts']);
+
+            return [$r['item'], $who, implode('; ', $parts) . "; the rest {$r['rest']}"];
+        }, $rules);
     }
 
     /** The report as a spreadsheet (CSV, opens in Excel): Billed, Paid and Owing columns for each part. */
@@ -154,6 +191,21 @@ class FeeSplit
     {
         $out = fopen('php://temp', 'r+');
         fwrite($out, "\xEF\xBB\xBF"); // so Excel reads ₦ and accents correctly
+        // How the split is set, first — so whoever opens the file can see where each figure comes from.
+        fputcsv($out, ['HOW THE FEE SPLIT IS SET']);
+        fputcsv($out, ['Fee line', 'Classes', 'Parts']);
+        $described = self::describeRules();
+        foreach ($described ?: [['(no split set — each fee line is reported as it is)', '', '']] as $d) {
+            fputcsv($out, $d);
+        }
+        fputcsv($out, []);
+        fputcsv($out, ['BY ITEM']);
+        fputcsv($out, ['Item', 'Billed', 'Paid', 'Owing', 'Students billed', 'Paid in full', 'Part paid', 'Not paid']);
+        foreach ($report['items'] ?? [] as $i) {
+            fputcsv($out, [$i['item'], $i['billed'], $i['paid'], $i['owing'], $i['students'], $i['paid_in_full'], $i['part_paid'], $i['not_paid']]);
+        }
+        fputcsv($out, []);
+        fputcsv($out, ['BY STUDENT']);
         $head = ['Student', 'Admission No.', 'Class'];
         foreach ($report['parts'] as $p) {
             array_push($head, "{$p} billed", "{$p} paid", "{$p} owing");

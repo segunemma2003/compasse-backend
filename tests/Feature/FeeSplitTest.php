@@ -66,4 +66,31 @@ class FeeSplitTest extends TestCase
         // Parts larger than the line stop at the line's amount.
         $this->assertSame(['Lesson fees' => 40000.0], FeeSplit::splitLine('School Fees', 40000, FeeSplit::rules()));
     }
+
+    public function test_a_split_for_one_class_and_the_items_paid_summary(): void
+    {
+        DB::table('classes')->insert(['id' => 2, 'name' => 'YEAR 7']);
+        DB::table('students')->insert(['id' => 3, 'class_id' => 2, 'first_name' => 'Chi', 'last_name' => 'Obi', 'admission_number' => 'A3']);
+        DB::table('fees')->insert(['id' => 3, 'student_id' => 3, 'term_id' => 1, 'fee_type' => 'School Fees', 'amount' => 400000, 'amount_paid' => 0, 'status' => 'pending']);
+        FeeSplit::save([
+            ['item' => 'School Fees', 'rest' => 'Tuition', 'parts' => [['name' => 'Lesson fees', 'amount' => 50000], ['name' => 'PTA', 'amount' => 10000]]],
+            ['item' => 'School Fees', 'rest' => 'Tuition', 'class_ids' => [2], 'parts' => [['name' => 'After-school', 'amount' => 80000]]],
+        ]);
+
+        $r = FeeSplit::report(1);
+        $chi = collect($r['rows'])->firstWhere('admission_number', 'A3');
+        $this->assertEquals(['After-school' => 80000, 'Tuition' => 320000], $chi['billed'], 'YEAR 7 uses its own split');
+        $ben = collect($r['rows'])->firstWhere('admission_number', 'A2');
+        $this->assertEquals(['Lesson fees' => 50000, 'PTA' => 10000, 'Tuition' => 340000], $ben['billed'], 'other classes keep the split for every class');
+
+        $tuition = collect($r['items'])->firstWhere('item', 'Tuition');
+        // Ada half paid, Ben paid, Chi not paid.
+        $this->assertSame([3, 1, 1, 1], [$tuition['students'], $tuition['paid_in_full'], $tuition['part_paid'], $tuition['not_paid']]);
+
+        $csv = FeeSplit::csv($r);
+        $this->assertStringContainsString('HOW THE FEE SPLIT IS SET', $csv);
+        $this->assertStringContainsString('"School Fees","YEAR 7","After-school 80,000.00; the rest Tuition"', $csv);
+        $this->assertStringContainsString('"School Fees","All classes"', $csv);
+        $this->assertStringContainsString('BY ITEM', $csv);
+    }
 }

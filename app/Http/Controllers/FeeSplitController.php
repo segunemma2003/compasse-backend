@@ -17,7 +17,8 @@ class FeeSplitController extends Controller
             ? \Illuminate\Support\Facades\DB::table('fee_items')->select('name')->distinct()->orderBy('name')->limit(200)->pluck('name')
             : collect();
 
-        return response()->json(['rules' => FeeSplit::rules(), 'line_names' => $names]);
+        return response()->json(['rules' => FeeSplit::rules(), 'line_names' => $names,
+            'classes' => \Illuminate\Support\Facades\DB::table('classes')->orderBy('name')->get(['id', 'name'])]);
     }
 
     /** PUT /financial/fee-splits {rules: [...]} */
@@ -27,6 +28,7 @@ class FeeSplitController extends Controller
             return $denied;
         }
         $request->validate(['rules' => 'present|array', 'rules.*.item' => 'required|string|max:120', 'rules.*.rest' => 'nullable|string|max:60',
+            'rules.*.class_ids' => 'nullable|array', 'rules.*.class_ids.*' => 'integer',
             'rules.*.parts' => 'required|array|min:1', 'rules.*.parts.*.name' => 'required|string|max:60',
             'rules.*.parts.*.amount' => 'nullable|numeric|min:0', 'rules.*.parts.*.percent' => 'nullable|numeric|min:0|max:100']);
         $rules = FeeSplit::save($request->input('rules', []));
@@ -38,6 +40,9 @@ class FeeSplitController extends Controller
     /** GET /financial/reports/fee-split?term_id&academic_year_id&class_id&format=csv */
     public function report(Request $request): JsonResponse|Response
     {
+        if ($denied = $this->requireCapability($request, 'finance.manage')) {
+            return $denied;
+        }
         $report = FeeSplit::report($request->integer('term_id') ?: null, $request->integer('academic_year_id') ?: null, $request->integer('class_id') ?: null);
         if ($request->query('format') === 'csv') {
             return response(FeeSplit::csv($report), 200, [

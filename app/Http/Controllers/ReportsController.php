@@ -40,6 +40,8 @@ class ReportsController extends Controller
         'fees' => ['Fees Report', 'Fees & finance', ['class', 'term'], 'Fees assigned: amount, paid and balance.'],
         'due_fees' => ['Due Fees Report', 'Fees & finance', ['class', 'term'], 'Fees past their due date that are not fully paid.'],
         'balance_fees' => ['Balance Fees Report', 'Fees & finance', ['class', 'term'], 'Each student\'s total outstanding balance.'],
+        'items_paid' => ['Items Paid Report', 'Fees & finance', ['class', 'term', 'item'], 'Each item students pay for (Tuition, After-school, Uniform …, including the parts of a split fee): billed, paid, owing and how many paid. Choose an item to see each student.'],
+        'fee_split' => ['Fee Split Report', 'Fees & finance', ['class', 'term'], 'Every student with each part of their fees (as set in Finance → Fee split) billed, paid and owing.'],
         'payment_search' => ['Search Payment Fees Report', 'Fees & finance', ['class', 'from', 'to', 'method', 'bank'], 'Payments received, with receipt number and method.'],
         'bank_collections' => ['Collections by Bank Account', 'Fees & finance', ['from', 'to', 'bank'], 'Fees received into each of the school\'s bank accounts.'],
         'transaction' => ['Transaction Report', 'Fees & finance', ['from', 'to', 'bank'], 'Money in (payments) and out (expenses), day by day.'],
@@ -561,6 +563,59 @@ class ReportsController extends Controller
     private function rFees(Request $request): array
     {
         return [$this->feeCols(), $this->fees($request)->orderBy('classes.name')->orderBy('students.first_name')->get(self::FEE_SELECT)->map(fn ($f) => $this->feeRow($f))->all()];
+    }
+
+    private function splitReport(Request $request): array
+    {
+        return \App\Support\FeeSplit::report($request->integer('term_id') ?: null, null, $request->integer('class_id') ?: null);
+    }
+
+    private function rItemsPaid(Request $request): array
+    {
+        $rep = $this->splitReport($request);
+        $extra = ['items' => array_map(fn ($i) => ['id' => $i['item'], 'name' => $i['item']], $rep['items']), 'setup' => \App\Support\FeeSplit::describeRules()];
+        $item = trim((string) $request->query('item', ''));
+        if ($item === '' || $item === 'all') {
+            return [$this->cols([['item', 'Item'], ['students', 'Students billed', 'number'], ['paid_in_full', 'Paid in full', 'number'], ['part_paid', 'Part paid', 'number'],
+                ['not_paid', 'Not paid', 'number'], ['billed', 'Billed', 'money'], ['paid', 'Paid', 'money'], ['owing', 'Owing', 'money']]), $rep['items'], $extra];
+        }
+        $rows = [];
+        foreach ($rep['rows'] as $r) {
+            $b = (float) ($r['billed'][$item] ?? 0);
+            if ($b <= 0) {
+                continue;
+            }
+            $pd = (float) ($r['paid'][$item] ?? 0);
+            $ow = (float) ($r['owing'][$item] ?? 0);
+            $rows[] = ['name' => $r['student'], 'admission_number' => $r['admission_number'], 'class' => $r['class'], 'item' => $item,
+                'billed' => $b, 'paid' => $pd, 'owing' => $ow, 'status' => $ow <= 0.5 ? 'Paid in full' : ($pd <= 0.5 ? 'Not paid' : 'Part paid')];
+        }
+
+        return [$this->cols([['name', 'Student'], ['admission_number', 'Admission No.'], ['class', 'Class'], ['item', 'Item'], ['billed', 'Billed', 'money'],
+            ['paid', 'Paid', 'money'], ['owing', 'Owing', 'money'], ['status', 'Status']]), $rows, $extra];
+    }
+
+    private function rFeeSplit(Request $request): array
+    {
+        $rep = $this->splitReport($request);
+        $spec = [['name', 'Student'], ['admission_number', 'Admission No.'], ['class', 'Class']];
+        foreach ($rep['parts'] as $i => $p) {
+            array_push($spec, ["b{$i}", "{$p} billed", 'money'], ["p{$i}", "{$p} paid", 'money'], ["o{$i}", "{$p} owing", 'money']);
+        }
+        array_push($spec, ['total_owing', 'Total owing', 'money']);
+        $rows = array_map(function ($r) use ($rep) {
+            $row = ['name' => $r['student'], 'admission_number' => $r['admission_number'], 'class' => $r['class']];
+            foreach ($rep['parts'] as $i => $p) {
+                $row["b{$i}"] = $r['billed'][$p] ?? 0;
+                $row["p{$i}"] = $r['paid'][$p] ?? 0;
+                $row["o{$i}"] = $r['owing'][$p] ?? 0;
+            }
+            $row['total_owing'] = round(array_sum($r['owing']), 2);
+
+            return $row;
+        }, $rep['rows']);
+
+        return [$this->cols($spec), $rows, ['setup' => \App\Support\FeeSplit::describeRules()]];
     }
 
     private function rDueFees(Request $request): array
