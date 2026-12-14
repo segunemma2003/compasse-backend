@@ -264,7 +264,14 @@ class ReportCardController extends Controller
         $caLists = collect();
         $myCa = collect();
         $caHeads = [];
-        if (! $isMid && ! $commentsOnly) {
+        // "CA and exam" (Result settings → Columns, or a set-up with a single CA): one CA column with
+        // the CA total, then the exam — not each test in its own column.
+        $caCombined = ($config?->custom_settings['ca_columns'] ?? null) === 'combined'
+            || count(array_filter((array) ($config?->assessment_components ?: []), fn ($c) => ! empty($c['name'] ?? null))) === 1;
+        if ($caCombined && $config && (float) $config->ca_weight > 0 && abs((float) $config->ca_weight + (float) $config->exam_weight - 100) < 0.01) {
+            $caHeadMax = (float) $config->ca_weight;
+        }
+        if (! $isMid && ! $commentsOnly && ! $caCombined) {
             $caLists = \Illuminate\Support\Facades\DB::table('continuous_assessments')
                 ->where('class_id', $result->class_id)->where('term_id', $result->term_id)
                 ->orderBy('assessment_date')->orderBy('id')->get(['id', 'subject_id', 'name', 'total_marks'])->groupBy('subject_id');
@@ -1124,7 +1131,10 @@ HTML;
         }
         $className = e((string) \Illuminate\Support\Facades\DB::table('classes')->where('id', $classId)->value('name'));
         $head = preg_replace('/<title>.*?<\/title>/is', '', $head) . "<title>{$className} — report cards</title>"
-            . '<style>.class-page{page-break-after:always;break-after:page}.class-page:last-child{page-break-after:auto;break-after:auto}</style>';
+            . '<style>.class-page{page-break-after:always;break-after:page;position:relative;isolation:isolate}.class-page:last-child{page-break-after:auto;break-after:auto}'
+            // Each card keeps its own faint logo behind it: a fixed watermark would repeat on every page, one per card, and the
+            // stack of them would print as a solid logo over the scores.
+            . '.class-page .watermark{position:absolute;top:45%;left:50%;transform:translate(-50%,-50%);opacity:.07;z-index:-1;pointer-events:none}</style>';
         $body = implode('', array_map(fn ($p) => '<div class="class-page">' . $p . '</div>', $pages));
 
         return response("<!doctype html><html><head>{$head}</head><body>{$body}<script>window.addEventListener('load',()=>setTimeout(()=>window.print(),400))</script></body></html>", 200)

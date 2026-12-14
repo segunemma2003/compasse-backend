@@ -479,11 +479,10 @@ HTML;
     {
         try {
             $defaultModules = [
-                'academic_management', 'attendance_management', 'cbt', 'email_integration',
-                'event_management', 'fee_management', 'health_management', 'hostel_management',
+                'academic_management', 'attendance_management', 'cbt', 'result_management', 'email_integration',
+                'event_management', 'fee_management', 'payroll_management', 'health_management', 'hostel_management',
                 'inventory_management', 'livestream', 'sms_integration', 'student_management',
-                'teacher_management', 'transport_management', 'staff_management', 'exam_management',
-                'library', 'finance', 'communication',
+                'teacher_management', 'transport_management', 'staff_management',
             ];
 
             $school ??= School::first();

@@ -35,6 +35,9 @@ class SMSController extends Controller
         if ($denied = $this->notConfigured($request)) {
             return $denied;
         }
+        if (! \App\Support\SmsUnits::canSend(\App\Support\SmsUnits::pages($data['message']))) {
+            return response()->json(['error' => 'No SMS units left.', 'message' => 'Ask Compasse to add more SMS units for the school.'], 422);
+        }
         $school   = $request->attributes->get('school');
         $senderId = $data['sender_id'] ?? config('services.sms.sender_id', 'School');
 
@@ -76,6 +79,13 @@ class SMSController extends Controller
             ->unique(fn ($r) => SendSMSJob::normaliseNumber((string) $r['phone']))->values()->all();
         if (! $data['recipients']) {
             return response()->json(['error' => 'No phone numbers to send to.', 'message' => 'No one in that group has a phone number on their record.'], 422);
+        }
+        // A school held to its SMS units: the whole send must fit, or none of it goes.
+        $need = collect($data['recipients'])->sum(fn ($r) => \App\Support\SmsUnits::pages(str_replace('{name}', $r['name'] ?? $r['phone'], $data['message'])));
+        if (! \App\Support\SmsUnits::canSend($need)) {
+            $have = \App\Support\SmsUnits::balance();
+
+            return response()->json(['error' => 'Not enough SMS units.', 'message' => "This needs {$need} SMS units and the school has {$have}. Ask Compasse to add more SMS units."], 422);
         }
         $school   = $request->attributes->get('school');
         $senderId = $data['sender_id'] ?? config('services.sms.sender_id', 'School');
@@ -137,6 +147,8 @@ class SMSController extends Controller
             'whatsapp' => \App\Jobs\SendWhatsAppJob::isConfigured(),
             // Attendance messaging provided by Compasse (no credentials for the school to enter).
             'managed' => \App\Support\SchoolMessaging::managed(), 'sms_by_compasse' => true, 'sent_24h' => 0, 'failed_24h' => 0, 'last_error' => null, 'last_error_at' => null];
+        $units = \App\Support\SmsUnits::summary();
+        $out['units'] = ['limited' => $units['limited'], 'balance' => $units['balance'], 'used_30d' => $units['used_30d']];
         if (\Illuminate\Support\Facades\Schema::hasTable('sms_logs')) {
             $since = now()->subDay();
             $t = fn () => \Illuminate\Support\Facades\DB::table('sms_logs')->where('created_at', '>=', $since);

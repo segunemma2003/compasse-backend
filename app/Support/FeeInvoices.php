@@ -109,8 +109,9 @@ class FeeInvoices
      */
     public static function bill(array $studentIds, array $lines, string $title, string $dueDate, ?string $notes = null, ?int $termId = null, ?int $yearId = null): array
     {
-        $yearId ??= DB::table('academic_years')->where('is_current', true)->value('id');
         $termId ??= DB::table('terms')->where('is_current', true)->value('id');
+        $yearId ??= ($termId ? DB::table('terms')->where('id', $termId)->value('academic_year_id') : null)
+            ?? DB::table('academic_years')->where('is_current', true)->value('id');
         $total = round(array_sum(array_column($lines, 'amount')), 2);
         $schoolId = \App\Models\School::first()?->id ?? 1;
         $made = [];

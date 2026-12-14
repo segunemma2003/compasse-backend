@@ -145,7 +145,10 @@ class FeeController extends Controller
         }
 
         $school = School::find($request->school_id) ?? School::first();
-        $academicYearId = $request->academic_year_id ?? $school?->getCurrentAcademicYear()?->id;
+        // The session of the term chosen (a past term's fees belong to its own session).
+        $academicYearId = $request->academic_year_id
+            ?? ($request->filled('term_id') ? \Illuminate\Support\Facades\DB::table('terms')->where('id', $request->term_id)->value('academic_year_id') : null)
+            ?? $school?->getCurrentAcademicYear()?->id;
         $termId = $request->term_id ?? $this->currentTermId($school, $academicYearId ?? null);
         if (! $termId && \Illuminate\Support\Facades\Schema::hasColumn('fees', 'term_id')) {
             return response()->json(['error' => 'No term found. Add the terms under Academics → Terms (and tick the current one), then try again.'], 422);
@@ -710,7 +713,10 @@ class FeeController extends Controller
         }
 
         $school = School::find($request->school_id) ?? School::first();
-        $academicYearId = $request->academic_year_id ?? $school?->getCurrentAcademicYear()?->id;
+        // The session of the term chosen (a past term's fees belong to its own session).
+        $academicYearId = $request->academic_year_id
+            ?? ($request->filled('term_id') ? \Illuminate\Support\Facades\DB::table('terms')->where('id', $request->term_id)->value('academic_year_id') : null)
+            ?? $school?->getCurrentAcademicYear()?->id;
         $termId = $request->term_id ?? $this->currentTermId($school, $academicYearId ?? null);
         if (! $termId && \Illuminate\Support\Facades\Schema::hasColumn('fees', 'term_id')) {
             return response()->json(['error' => 'No term found. Add the terms under Academics → Terms (and tick the current one), then try again.'], 422);

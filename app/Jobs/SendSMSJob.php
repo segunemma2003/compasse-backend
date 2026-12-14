@@ -36,6 +36,17 @@ class SendSMSJob implements ShouldQueue
             ? strtolower((string) $settings->smsProvider)
             : strtolower((string) config('services.sms.provider', 'log'));
 
+        $units = \App\Support\SmsUnits::pages($this->message);
+        if (! \App\Support\SmsUnits::canSend($units)) {
+            $e = new \RuntimeException('No SMS units left: ask Compasse to add more SMS units for the school.');
+            if ($this->job) {
+                $this->fail($e);
+
+                return;
+            }
+            throw $e;
+        }
+
         try {
             match ($provider) {
                 'twilio' => $this->sendViaTwilio($settings),
@@ -58,6 +69,9 @@ class SendSMSJob implements ShouldQueue
             throw $e;
         }
         self::record('sms', $this->to, $this->message, $settings->smsSenderId ?: $this->senderId, $provider, 'sent');
+        if ($provider !== 'log' && $provider !== '') {
+            \App\Support\SmsUnits::charge($this->message, $this->to);
+        }
     }
 
     public function failed(\Throwable $e): void
@@ -74,7 +88,7 @@ class SendSMSJob implements ShouldQueue
     /** Provider refusals a retry cannot fix. */
     public static function isPermanent(string $error): bool
     {
-        return (bool) preg_match('/insufficient|credit|balance|top ?up|not accepted|unauthori[sz]ed|invalid (api )?key|invalid email or password|sender ?id|not configured|needs the account/i', $error);
+        return (bool) preg_match('/insufficient|credit|balance|top ?up|not accepted|unauthori[sz]ed|invalid (api )?key|invalid email or password|sender ?id|not configured|needs the account|units left/i', $error);
     }
 
     /** One row per message in the school's SMS log (Communication → SMS). Never throws. */

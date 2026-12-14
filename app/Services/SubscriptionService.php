@@ -193,18 +193,26 @@ class SubscriptionService
      * Resolution order:
      *   1. subscription->features  (set at create/upgrade — merged modules+features)
      *   2. plan->modules + plan->features  (fallback for legacy subscriptions)
-     *   3. school->settings['modules']  (manual override stored by updateSchoolModules)
+     *   0. school->settings['modules'] (+ settings['features']) — the super admin's per-school
+     *      choice; when set it replaces the plan entirely
      *
      * Returns an empty array when there is no active/trial subscription.
      */
     public function getSchoolModules(School $school): array
     {
         return Cache::remember($this->modulesKey($school->id), self::MODULES_CACHE_TTL, function () use ($school) {
+            // The super admin's choice for this school (Schools → Module & Feature Access) is what the
+            // school gets, whatever its plan: a module switched off there is not shown or served,
+            // even when the plan includes it.
+            $settings = $school->settings ?? [];
+            if (! empty($settings['modules']) && is_array($settings['modules'])) {
+                return array_values(array_unique(array_merge($settings['modules'], (array) ($settings['features'] ?? []))));
+            }
+
             $subscription = $school->subscription;
 
             if (!$subscription || (!$subscription->isActive() && !$subscription->isTrial())) {
-                // No active subscription — fall back to manual override in school settings.
-                return $school->settings['modules'] ?? [];
+                return [];
             }
 
             // The plan as it is now always grants its modules: the copy saved on the subscription
@@ -216,10 +224,7 @@ class SubscriptionService
                 $subscription->plan?->features ?? [],
             )));
 
-            // Merge with any manual school-level module overrides.
-            $fromSettings = $school->settings['modules'] ?? [];
-
-            return array_values(array_unique(array_merge($fromSubscription, $fromSettings)));
+            return $fromSubscription;
         });
     }
 

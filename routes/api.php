@@ -224,6 +224,9 @@ Route::prefix('v1')->group(function () {
         Route::get('admin/schools/{school}/activity-logs', [SchoolController::class, 'activityLogs']);
         Route::get('admin/schools/{school}/modules', [SchoolController::class, 'getModules']);
         Route::put('admin/schools/{school}/modules', [SchoolController::class, 'updateModules']);
+        Route::get('admin/schools/{school}/sms-units',  [\App\Http\Controllers\SmsUnitsAdminController::class, 'show']);
+        Route::post('admin/schools/{school}/sms-units', [\App\Http\Controllers\SmsUnitsAdminController::class, 'give']);
+        Route::put('admin/schools/{school}/sms-units',  [\App\Http\Controllers\SmsUnitsAdminController::class, 'limit']);
 
         // Super Admin: manage signatures for any school
         Route::get('admin/schools/{schoolId}/signatures',                    [\App\Http\Controllers\SchoolSignatureController::class, 'index']);
@@ -781,7 +784,7 @@ Route::prefix('v1')->group(function () {
         });
 
         // Staff payslips (own records only) — requires fee_management module on plan
-        Route::middleware(['module:fee_management'])->prefix('financial')->group(function () {
+        Route::middleware(['module:fee_management', 'module:payroll_management'])->prefix('financial')->group(function () {
             Route::get('payroll/mine', [PayrollController::class, 'mine']);
             Route::get('payroll/{payroll}/pay-stub', [PayrollController::class, 'payStub']);
             Route::get('payroll/{payroll}/pay-stub/print', [PayrollController::class, 'payStubPrint']);
@@ -1670,15 +1673,18 @@ Route::prefix('v1')->group(function () {
                 Route::apiResource('payments',         PaymentController::class)->where(['payment' => '[0-9]+']);
                 Route::get('payments/receipt/{id}',       [PaymentController::class, 'getReceipt']);
                 Route::apiResource('expenses',         ExpenseController::class);
-                // Before the resource, or payroll/{payroll} catches these.
-                Route::get('payroll/import-template',  [PayrollController::class, 'importTemplate']);
-                Route::post('payroll/import',          [PayrollController::class, 'import']);
-                Route::post('payroll/import-preview',  [PayrollController::class, 'importPreview']);
-                Route::get('payroll/{id}/history',     [PayrollController::class, 'history'])->whereNumber('id');
-                Route::get('payroll-history',          [PayrollController::class, 'history']);
-                Route::get('payroll-lines',            [PayrollController::class, 'lineSettings']);
-                Route::put('payroll-lines',            [PayrollController::class, 'saveLineSettings']);
-                Route::apiResource('payroll', PayrollController::class);
+                // Payroll is its own module (Super admin → Schools → Module & Feature Access).
+                Route::middleware(['module:payroll_management'])->group(function () {
+                    // Before the resource, or payroll/{payroll} catches these.
+                    Route::get('payroll/import-template',  [PayrollController::class, 'importTemplate']);
+                    Route::post('payroll/import',          [PayrollController::class, 'import']);
+                    Route::post('payroll/import-preview',  [PayrollController::class, 'importPreview']);
+                    Route::get('payroll/{id}/history',     [PayrollController::class, 'history'])->whereNumber('id');
+                    Route::get('payroll-history',          [PayrollController::class, 'history']);
+                    Route::get('payroll-lines',            [PayrollController::class, 'lineSettings']);
+                    Route::put('payroll-lines',            [PayrollController::class, 'saveLineSettings']);
+                    Route::apiResource('payroll', PayrollController::class);
+                });
 
                 // ── Invoices ──────────────────────────────────────────────────
                 Route::apiResource('invoices', \App\Http\Controllers\InvoiceController::class)

@@ -271,10 +271,24 @@ class ResultConfigurationController extends Controller
             }
         }
 
+        $marksChanged = (array_key_exists('ca_weight', $validated) && (float) $validated['ca_weight'] !== (float) $config->ca_weight)
+            || (array_key_exists('exam_weight', $validated) && (float) $validated['exam_weight'] !== (float) $config->exam_weight)
+            || (array_key_exists('assessment_components', $validated) && $this->componentsKey($validated['assessment_components']) !== $this->componentsKey($config->assessment_components));
         $config->update($validated);
         $this->clearConfigCache($school->id);
 
-        return response()->json(['configuration' => $config->fresh()->load('gradingSystem')]);
+        // The classes on this set-up take its marks at once (this term's mark sheets: CA columns and
+        // exam marks), so a class's own set-up is what its mark sheet and report card show.
+        $applied = null;
+        if ($marksChanged && \App\Http\Controllers\MarkSheetController::isLeadership($request->user())) {
+            try {
+                $applied = $this->applyColumnsFor($config->fresh(), null);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        return response()->json(['configuration' => $config->fresh()->load('gradingSystem'), 'applied' => $applied]);
     }
 
     /**
@@ -286,6 +300,17 @@ class ResultConfigurationController extends Controller
         $classId = $request->integer('class_id') ?: null;
         $preset  = ResultConfiguration::defaultFor($sectionType, $school->id);
         if ($classId) {
+            // A class's own set-up starts as a copy of the section's set-up as the school has it
+            // (not the built-in preset), so only what is changed for the class differs.
+            $section = ResultConfiguration::where('school_id', $school->id)->where('section_type', $sectionType)
+                ->whereNull('class_id')->where('is_active', true)->first();
+            if ($section) {
+                $preset = collect($section->getAttributes())->except(['id', 'created_at', 'updated_at', 'deleted_at'])->all();
+                foreach (['assessment_components', 'remark_bands', 'comment_fields', 'custom_settings'] as $json) {
+                    $preset[$json] = $section->{$json};
+                }
+                $preset['name'] = ($section->name ?: 'Section') . ' — ' . (DB::table('classes')->where('id', $classId)->value('name') ?? 'class');
+            }
             $preset['class_id'] = $classId;
         }
 
@@ -358,10 +383,36 @@ class ResultConfigurationController extends Controller
         if (! $cfg) {
             return response()->json(['message' => 'Set-up not found'], 404);
         }
-        $termId = $request->integer('term_id') ?: DB::table('terms')->where('is_current', true)->value('id');
+        $out = $this->applyColumnsFor($cfg, $request->integer('term_id') ?: null);
+        if (isset($out['error'])) {
+            return response()->json(['message' => $out['error']], 422);
+        }
+        $updated = $out['changes'];
+        $problems = $out['problems'];
+        \App\Support\AuditLog::record('result_configuration', $cfg->id, 'columns_applied', "Applied the set-up's marks to every subject ({$cfg->name})");
+
+        return response()->json([
+            'message' => "Every subject now uses this set-up's columns ({$updated} change(s))." . ($problems ? ' Check the scores listed below.' : ''),
+            'changes' => $updated, 'problems' => $problems,
+        ]);
+    }
+
+    private function componentsKey($components): string
+    {
+        return json_encode(array_map(fn ($c) => [(string) ($c['name'] ?? ''), (float) ($c['max'] ?? $c['weight'] ?? 0)], array_values((array) ($components ?: []))));
+    }
+
+    /**
+     * The mark sheets of the classes a set-up governs take its CA columns and exam marks for the term.
+     *
+     * @return array{changes?: int, problems?: string[], error?: string}
+     */
+    private function applyColumnsFor(ResultConfiguration $cfg, ?int $termId): array
+    {
+        $termId = $termId ?: DB::table('terms')->where('is_current', true)->value('id');
         $yearId = DB::table('terms')->where('id', $termId)->value('academic_year_id') ?? DB::table('academic_years')->where('is_current', true)->value('id');
         if (! $termId) {
-            return response()->json(['message' => 'Choose a term.'], 422);
+            return ['error' => 'Choose a term.'];
         }
         $caWeight = (float) $cfg->ca_weight;
         $examWeight = (float) $cfg->exam_weight;
@@ -379,7 +430,7 @@ class ResultConfigurationController extends Controller
                 ->map(fn ($x) => (int) $x)->values()->all();
 
         if (! $classIds) {
-            return response()->json(['message' => "No class uses \"{$cfg->name}\" yet, so nothing was changed. Choose its classes on its card first."], 422);
+            return ['error' => "No class uses \"{$cfg->name}\" yet, so nothing was changed. Choose its classes on its card first."];
         }
 
         $hasMid = \Illuminate\Support\Facades\Schema::hasColumn('continuous_assessments', 'counts_for_mid_term');
@@ -444,12 +495,8 @@ class ResultConfigurationController extends Controller
                 }
             }
         });
-        \App\Support\AuditLog::record('result_configuration', $cfg->id, 'columns_applied', "Applied the set-up's marks to every subject ({$cfg->name})");
 
-        return response()->json([
-            'message' => "Every subject now uses this set-up's columns ({$updated} change(s))." . ($problems ? ' Check the scores listed below.' : ''),
-            'changes' => $updated, 'problems' => array_slice($problems, 0, 100),
-        ]);
+        return ['changes' => $updated, 'problems' => array_slice($problems, 0, 100)];
     }
 
     /**
@@ -468,7 +515,8 @@ class ResultConfigurationController extends Controller
         }
         $ids = array_map('intval', (array) $request->input('class_ids', []));
         DB::table('classes')->whereIn('id', $ids)->update(['section_type' => $cfg->section_type, 'updated_at' => now()]);
-        Cache::flush();
+        // Not Cache::flush(): sessions live in the same cache, and flushing it signed everyone out.
+        $this->clearConfigCache((int) $cfg->school_id);
         \App\Support\AuditLog::record('result_configuration', $cfg->id, 'classes_assigned', 'Classes using "' . $cfg->name . '": '
             . DB::table('classes')->whereIn('id', $ids)->pluck('name')->implode(', '));
 
