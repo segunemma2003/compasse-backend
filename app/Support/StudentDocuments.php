@@ -121,12 +121,33 @@ class StudentDocuments
         $style = '<style>table.marks{width:100%;border-collapse:collapse;margin:4px 0}table.marks th,table.marks td{border:1px solid #bbb;padding:3px 6px;font-size:11.5px}'
             . 'table.marks th{background:#f0f2f6;text-align:left}td.n,table.marks th:not(:first-child){text-align:center;width:13%}.term{margin:0 0 12px;page-break-inside:avoid}'
             . '.th{font-weight:bold;font-size:12px;margin:6px 0 2px}.sum{font-size:11.5px;color:#333}.sum.year{font-weight:bold;margin:-4px 0 14px}</style>';
-        $inner = $style . Onboarding::letterhead($school, 'ACADEMIC TRANSCRIPT') . self::studentPanel($s, $v) . $body
-            . '<p style="font-size:11px;color:#555;margin-top:16px">Issued ' . e($v['{date}']) . '. This transcript shows end-of-term results recorded on Compasse.</p>'
+        $inner = $style . Onboarding::letterhead($school, 'ACADEMIC TRANSCRIPT') . self::studentPanel($s, $v)
+            . '<p style="font-size:12px;margin:10px 0 14px;text-align:justify">' . e(self::transcriptStatement($s, $school)) . '</p>' . $body
+            . '<p style="font-size:11px;color:#555;margin-top:16px">Issued ' . e($v['{date}']) . '.</p>'
             . '<div style="margin-top:18px">' . self::signature($school) . '</div>'
             . '<script>window.addEventListener("load",()=>setTimeout(()=>window.print(),300))</script>';
 
         return SchoolColor::apply(Onboarding::page('Transcript — ' . $v['{name}'], $inner));
+    }
+
+    /** The statement under the student's details: what the transcript covers, and that an altered copy is invalid. */
+    public static function transcriptStatement(Student $s, ?School $school): string
+    {
+        // The school's name (it carries the town, e.g. "Rolex Comprehensive College, Iba Lagos"); an all-capitals name is put in normal capitals.
+        $name = trim((string) ($school?->name ?? '')) ?: 'the school';
+        if ($name === mb_strtoupper($name)) {
+            $name = mb_convert_case(mb_strtolower($name), MB_CASE_TITLE);
+        }
+        $where = $name;
+        $his = match (strtolower(trim((string) $s->gender))) {
+            'male', 'm', 'boy' => 'his',
+            'female', 'f', 'girl' => 'her',
+            default => 'his or her',
+        };
+        $kind = str_contains(mb_strtolower($name), 'college') ? 'college' : 'school';
+
+        return "This transcript sets out the subjects undertaken at {$where} by the above-named during the academic sessions shown and {$his} cumulative results obtained. "
+            . "This transcript is printed in black ink and it carries the {$kind} stamp. Any alteration on this document renders it invalid.";
     }
 
     /** One session on one table: each subject's total per term and its average, then each term's average. */

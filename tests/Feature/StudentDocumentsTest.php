@@ -60,6 +60,8 @@ class StudentDocumentsTest extends TestCase
         $this->assertStringContainsString('Session average: 75%', $html);
         $this->assertStringContainsString('Position 3 of 24', $html);
 
+        $this->assertStringContainsString('This transcript sets out the subjects undertaken at The Quiver School by the above-named during the academic sessions shown and his or her cumulative results obtained. This transcript is printed in black ink and it carries the school stamp. Any alteration on this document renders it invalid.', $html);
+
         $published = StudentDocuments::transcriptHtml(Student::find(5), true);
         $this->assertStringNotContainsString('Second Term', $published, 'only published results when asked');
     }
@@ -81,6 +83,14 @@ class StudentDocumentsTest extends TestCase
         $this->assertMatchesRegularExpression('#<td>Mathematics</td><td class="n">70</td><td class="n">80</td><td class="n"><strong>75</strong>#', $sum);
         $this->assertStringContainsString('Term average', $sum);
         $this->assertStringNotContainsString('<th>CA</th>', $sum);
+    }
+
+    public function test_transcript_statement_names_the_college_and_the_pupil(): void
+    {
+        DB::table('schools')->where('id', 1)->update(['name' => 'ROLEX COMPREHENSIVE COLLEGE, IBA LAGOS']);
+        DB::table('students')->where('id', 5)->update(['gender' => 'male']);
+        $line = StudentDocuments::transcriptStatement(Student::find(5), \App\Models\School::first());
+        $this->assertSame('This transcript sets out the subjects undertaken at Rolex Comprehensive College, Iba Lagos by the above-named during the academic sessions shown and his cumulative results obtained. This transcript is printed in black ink and it carries the college stamp. Any alteration on this document renders it invalid.', $line);
     }
 
     public function test_recommendation_letter_fills_in_the_student(): void

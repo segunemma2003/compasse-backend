@@ -22,7 +22,7 @@ class FeeController extends Controller
     /**
      * List fees
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request): JsonResponse|\Illuminate\Http\Response
     {
         try {
             // Fees of students deleted from the school are left off (they showed with no name).
@@ -61,6 +61,14 @@ class FeeController extends Controller
                 $query->whereHas('student', fn ($q) => \App\Support\NameSearch::apply($q, $s, ['first_name', 'last_name', 'middle_name', 'admission_number']));
             }
 
+            // The whole list (every page) as a spreadsheet, with the filters on screen.
+            if ($request->query('format') === 'csv') {
+                return response(self::feesCsv($query->with(['student.class', 'student.arm'])->orderBy('class_id')->orderBy('student_id')->get()), 200, [
+                    'Content-Type' => 'text/csv; charset=utf-8',
+                    'Content-Disposition' => 'attachment; filename="invoices-' . now()->format('Y-m-d') . '.csv"',
+                ]);
+            }
+
             $fees = $query->orderBy('due_date', 'desc')
                 ->paginate($request->get('per_page', 15))
                 // The Finance table shows these (they were never sent, so names were blank).
@@ -83,6 +91,39 @@ class FeeController extends Controller
                 'total' => 0
             ]);
         }
+    }
+
+    /** Every invoice line: student, class, term, items, amount, paid, balance and status. */
+    private static function feesCsv($fees): string
+    {
+        $out = fopen('php://temp', 'r+');
+        fwrite($out, "\xEF\xBB\xBF"); // so Excel reads ₦ and accents correctly
+        fputcsv($out, ['Student', 'Admission No.', 'Class', 'Session', 'Term', 'Fee', 'Items', 'Amount', 'Paid', 'Balance', 'Status', 'Due date']);
+        $terms = \Illuminate\Support\Facades\DB::table('terms')->pluck('name', 'id');
+        $years = \Illuminate\Support\Facades\DB::table('academic_years')->pluck('name', 'id');
+        $tot = [0.0, 0.0, 0.0];
+        foreach ($fees as $f) {
+            $st = $f->student;
+            $class = trim(($f->class?->name ?? $st?->class?->name ?? '') . ' ' . ($st?->arm?->name ?? ''));
+            $items = collect($f->items ?? [])->map(fn ($i) => $i->name . ': ' . number_format((float) $i->amount, 2))->implode('; ');
+            $paid = (float) ($f->amount_paid ?? 0);
+            $bal = $f->getRemainingAmount();
+            $status = ($f->status === 'pending' && $paid <= 0) ? 'unpaid' : (string) $f->status;
+            fputcsv($out, [
+                $st ? trim(implode(' ', array_filter([$st->first_name, $st->middle_name, $st->last_name]))) : '',
+                $st?->admission_number, $class, $years[$f->academic_year_id] ?? '', $terms[$f->term_id] ?? '',
+                $f->description ?: ucwords(str_replace('_', ' ', (string) $f->fee_type)), $items,
+                (float) $f->amount, $paid, $bal, ucfirst($status), $f->due_date?->format('Y-m-d'),
+            ]);
+            $tot[0] += (float) $f->amount;
+            $tot[1] += $paid;
+            $tot[2] += $bal;
+        }
+        fputcsv($out, []);
+        fputcsv($out, ['TOTAL (' . count($fees) . ' invoices)', '', '', '', '', '', '', $tot[0], $tot[1], $tot[2]]);
+        rewind($out);
+
+        return stream_get_contents($out);
     }
 
     /**
